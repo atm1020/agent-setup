@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install skills and subagents from one or more source trees into Claude Code, OpenCode and Pi.
+"""Install skills and subagents from one or more source trees into Claude Code, OpenCode, Pi and Antigravity.
 
 A source is either a tree of Cursor-style plugins (any dir containing
 .cursor-plugin/plugin.json, e.g. a cursor/plugins checkout) or a plain dir with
@@ -12,6 +12,9 @@ Agents are rewritten into each tool's native subagent format.
   claude    skills -> ~/.claude/skills/<name>/   agents -> ~/.claude/agents/<name>.md
   opencode  skills -> ~/.config/opencode/skills/ agents -> ~/.config/opencode/agents/<name>.md
   agents    skills -> ~/.agents/skills/<name>/   (shared dir read by Pi, OpenCode, Codex)
+  antigravity skills -> ~/.gemini/config/skills/<name>/ (skills only)
+
+Project Antigravity skills use .agents/skills, shared with the agents target.
 
 OpenCode also reads ~/.claude/skills and ~/.agents/skills, so its own skills dir
 is only used when neither claude nor agents is targeted.
@@ -39,7 +42,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MANIFEST = ".cursor-plugins-port.json"
-TARGETS = ("claude", "opencode", "agents")
+TARGETS = ("claude", "opencode", "agents", "antigravity")
 
 # Cursor "readonly: true" agents get these tools in Claude Code.
 CLAUDE_READONLY_TOOLS = "Read, Grep, Glob, Bash, WebFetch, WebSearch"
@@ -220,11 +223,17 @@ class Op:
 
 def target_roots(base: Path, project: bool) -> dict[str, Path]:
     if project:
-        return {"claude": base / ".claude", "opencode": base / ".opencode", "agents": base / ".agents"}
+        return {
+            "claude": base / ".claude",
+            "opencode": base / ".opencode",
+            "agents": base / ".agents",
+            "antigravity": base / ".agents",
+        }
     return {
         "claude": base / ".claude",
         "opencode": base / ".config" / "opencode",
         "agents": base / ".agents",
+        "antigravity": base / ".gemini" / "config",
     }
 
 
@@ -260,7 +269,7 @@ def plan(plugins: list[Plugin], targets: list[str], roots: dict[str, Path], want
 
     for t in targets:
         root = roots[t]
-        skill_dir = {"claude": root / "skills", "opencode": root / "skills", "agents": root / "skills"}[t]
+        skill_dir = root / "skills"
         install_skills = want_skills and not (t == "opencode" and ({"claude", "agents"} & set(targets)))
         if install_skills:
             ops[t] += [Op("skill", skill_dir / s.name, src=s.path, rename=skill_rename(s)) for s in skills]
@@ -393,7 +402,7 @@ def main() -> int:
     ap.add_argument("--source", action="append", metavar="DIR", help="source tree (repeatable; default: current dir)")
     ap.add_argument("--target", default="claude,opencode", help=f"comma list of {','.join(TARGETS)} (default: claude,opencode)")
     ap.add_argument("--plugins", action="append", help="comma list of plugin names to take from the preceding --source (default: all)")
-    ap.add_argument("--project", metavar="DIR", help="install into DIR/.claude, DIR/.opencode, DIR/.agents instead of $HOME")
+    ap.add_argument("--project", metavar="DIR", help="install into DIR/.claude, DIR/.opencode, DIR/.agents (Antigravity shares .agents) instead of $HOME")
     ap.add_argument("--skills-only", action="store_true", help="port skills only")
     ap.add_argument("--agents-only", action="store_true", help="port agents only")
     ap.add_argument("--link", action="store_true", help="symlink skill dirs to this repo instead of copying (edits show up live)")

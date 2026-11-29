@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install this repo's skills, agents and config into Claude Code, OpenCode and Pi.
+# Install this repo's skills, agents and config into Claude Code, OpenCode, Pi and Antigravity.
 # Re-run any time: it re-links everything and prunes what was removed.
 # Upstream skills are synced into skills/ separately, by each port-<repo> skill.
 set -euo pipefail
@@ -14,12 +14,13 @@ Usage: ./install.sh [--dry-run] [--copy] [--no-herdr] [--uninstall]
   --uninstall  remove everything this script installed
 
 Targets: ~/.claude (Claude Code), ~/.config/opencode (OpenCode), ~/.agents (Pi, also read by OpenCode),
+         ~/.gemini/config (Antigravity skills),
          ~/herd (the scheduler control room, if config/herd/ exists).
 EOF
 }
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-TARGETS=claude,opencode,agents
+TARGETS=claude,opencode,agents,antigravity
 dry=0 link=--link herdr=1 uninstall=0
 
 while (($#)); do

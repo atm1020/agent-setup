@@ -1,7 +1,7 @@
 {
   "url": "https://github.com/cursor/plugins.git",
   "ref": "main",
-  "commit": "6b0300214a09fd6029cfb7077043125758cd1fd2",
+  "commit": "4d5593ed7f5d978ab643800443aad3d8c131d289",
   "files": {
     "LICENSE.cursor-team-kit": "cursor-team-kit/LICENSE",
     "LICENSE.pstack": "pstack/LICENSE",
@@ -60,6 +60,7 @@
     "principle-type-system-discipline": "pstack/skills/principle-type-system-discipline",
     "recall": "pstack/skills/recall",
     "reflect": "pstack/skills/reflect",
+    "reframe": "pstack/skills/reframe",
     "setup-pstack": "pstack/skills/setup-pstack",
     "sharpen": "pstack/skills/sharpen",
     "show-me-your-work": "pstack/skills/show-me-your-work",

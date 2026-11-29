@@ -96,6 +96,25 @@ A verified implement task leaves a branch in a worktree, not merged work. Integr
 
 Report outcomes, checks actually run, blockers needing decisions, and any still-live workers. Close only worker tabs this run created after their results have been collected and the agents are no longer working. Before closing a tab, verify it contains only the recorded worker pane and no unrelated work; otherwise leave it open. Preserve tabs the user wants to inspect and always keep the original coordinator tab. Preserve the queue for later reconciliation. Once no live workers remain, restore the saved tab and coordinator labels only if they still match the labels this run set; preserve any subsequent user renames.
 
+## Split a pane in Herdr App
+
+Use `herdr-app` for desktop pane layout and `hc` for terminal and agent processes. If
+`$HC_TERMINAL_ID` is set but `$HERDR_PANE_ID` is missing, that’s expected: `herdr pane
+split --current` is for the older Herdr TUI.
+
+1. Run `printenv HC_TERMINAL_ID` and `herdr-app ls`. Find the `pane` ID associated with
+   your `terminal` ID. They are different IDs.
+2. Split that pane explicitly rather than relying on whichever pane is focused:
+
+   ```sh
+   herdr-app do pane.split --direction right --pane "$pane_id"
+   ```
+
+3. Verify the returned terminal ID appears in `herdr-app ls`.
+
+At the interactive Pi prompt, prefix shell commands with `!`. From an agent’s shell
+tool, run them directly. For the installed command reference, run `herdr-app --skill`.
+
 ## Provenance and limits
 
 This is an original lightweight workflow inspired by [FirstMate](https://github.com/kunchenguid/firstmate): one coordinator, bounded worker briefs, persistent task state, file-based results, and verified completion. It does not vendor FirstMate's internal skills or runtime. Writers are isolated through Herdr's own `herdr worktree` helpers rather than FirstMate's Treehouse tooling, and readers stay on the shared checkout. It has no watcher, stop hook, cron service, remote fleet, or autonomous publishing policy.

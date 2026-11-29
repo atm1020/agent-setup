@@ -15,51 +15,50 @@ Run `opencode models`. It prints every `provider/model` you can pass as the `sub
 
 ### 2. Load current state
 
-The default role-to-model mapping is the file shown in step 5 below. If `~/.config/opencode/pstack-models.md` already exists, read it and treat its `# budget` line and its role values as the current choices. Otherwise start from those defaults. A line whose role is not in step 5, such as `how critics`, is from a retired role. Drop it.
+The default role-to-model mapping is the file shown in step 5 below. If `~/.config/opencode/pstack-models.md` already exists, read it and treat its `# budget` line and its role values as the current choices. Otherwise start from those defaults. A line whose role is not in step 5, such as `hardest tasks`, `architect runners`, `how explainer`, `reflect tooling`, `reflect judgment, divergent, synthesizer`, or `why investigators`, is from a retired role. Drop it.
+
+A file without the `# defaults: 3` line comes from an older setup. That setup wrote a line for every role, so some of its values are old defaults, not choices. Before step 3, replace these values:
+
+- A `# budget: unlimited` line becomes `large`, because no role runs above `xhigh`.
+- A real slug that is not an `openai/gpt-*` model, including any `claude-*`, `gemini-*`, or `grok-*` slug, in `feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb`, or `swarm workers` takes that role's step 5 default. In a panel role (`arena runners`, `arena cross-judge pool`, `interrogate reviewers`), a list that is not three `openai/gpt-*` entries takes the role's step 5 list.
+
+Every other value is the user's choice and stays, including every `inherit-parent` or `auto` value and any `openai/gpt-*` slug the user set. Tell the user which values you replaced.
 
 ### 3. Budget, map, and confirm
 
-**(a) Ask for a budget.** Prefer `question` over free text. Offer these four options with these exact labels, and name the current budget when the file records one.
+**(a) Ask for a budget.** Prefer `question` over free text. Offer these three options with these exact labels, and name the current budget when the file records one. With no file, say that `large` matches the skill defaults.
 
-- `unlimited — xhigh reasoning`
-- `large — high reasoning`
-- `medium — medium reasoning`
-- `small — low reasoning`
+- `large — xhigh reasoning`
+- `medium — high reasoning`
+- `small — medium reasoning`
 
-**(b) Apply it.** Build the working table from the defaults in step 5, and on a re-run keep any role the user changed (a different model, list, or alias `inherit-parent` / `auto`). OpenCode sets reasoning effort with a `#variant` suffix on the model: `openai/gpt-6.1-sol#high`. Set the suffix of every `openai/*` entry, panel entries included, to the budget's effort (`xhigh`, `high`, `medium` or `low`). Leave other providers' entries without a suffix unless the user names one. `inherit-parent` and `auto` do not change.
+**(b) Apply it.** Build the working table from the skill defaults, and on a re-run keep any role the user changed by model, list, or alias (`inherit-parent`, `auto`). Each role has a target effort, which is its default's effort moved by the budget. `large` keeps it, `medium` lowers it one step, and `small` lowers it two steps, on the ladder `xhigh` > `high` > `medium` > `low`. No role runs above `xhigh`, and a target at the bottom of the ladder stays there. Most defaults are at `xhigh`, and each budget label names where those land. OpenCode sets reasoning effort with a `#effort` suffix: `openai/gpt-6.1-sol#high`. Set that suffix on every `openai/*` entry, panel entries included, to the role's target. `inherit-parent` and `auto` do not change. So `medium` turns `openai/gpt-6.1-sol#xhigh` into `openai/gpt-6.1-sol#high` and `openai/gpt-6.1-sol#high` into `openai/gpt-6.1-sol#medium`, and `small` turns them into `openai/gpt-6.1-sol#medium` and `openai/gpt-6.1-sol#low`.
 
-**(c) Show the roles and confirm.** Show every role with its model, marking any real slug not in the detected set as needing a choice. Also list each line step 2 dropped. Ask whether to accept as-is or change specific roles, offering the detected models plus `inherit-parent` and `auto` (both mean: this role runs on the parent chat model, the model the user picked for the chat) as the options. Prefer `question` over free text. For panel roles (arena runners, architect runners, interrogate reviewers) the value is a list, and one subagent runs per entry, alias entries included, so the list length sets the count. `arena cross-judge pool` is also a list, but Arena runs one judge. It tries values in preference order, excluding the parent's GPT model regardless of effort suffix. An `inherit-parent` or `auto` value never judges. If no independent model runs, Arena skips the judge and says so. `swarm workers` is the default model for every worker unless a race or comparison assigns another model per arm.
+**(c) Show the roles and confirm.** Show every role with its model, marking any real slug not in the detected set as needing a choice. Also list each line step 2 dropped. Ask whether to accept as-is or change specific roles, offering the detected models plus `inherit-parent` and `auto` (both mean: this role runs on the parent chat model, the model the user picked for the chat) as the options. Prefer `question` over free text. For panel roles (arena runners, interrogate reviewers) the value is a list, and one subagent runs per entry, alias entries included, so the list length sets the count. `arena cross-judge pool` is also a list, but Arena runs one judge. It tries values in preference order, excluding the parent's GPT model regardless of `#effort`. An `inherit-parent` or `auto` value never judges. If no independent model runs, Arena skips the judge and says so. `swarm workers` is the default model for every worker unless a race or comparison assigns another model per arm.
 
 Tell the user that pstack asks before every task that would spawn `openai/gpt-6-astra` (it is very expensive), so astra roles cost nothing until they approve. To never be asked, set those roles to `openai/gpt-6.1-sol`.
 
 ### 4. Validate
 
-Every real model written must be in the `opencode models` list (ignore the `#variant` suffix when checking). `inherit-parent` and `auto` always pass. If a chosen real slug is not available, stop and ask again.
+Every real model written must be in the `opencode models` list (ignore the `#effort` suffix when checking) and at `xhigh` or below. `inherit-parent` and `auto` always pass. If a chosen real slug is not available, stop and ask again.
 
 ### 5. Write the file
 
-Write `~/.config/opencode/pstack-models.md` with a `# budget` line with the chosen label and its target effort, and one line per role, using the same labels poteto-mode uses. Overwrite the whole file so re-runs stay idempotent. Shape:
+Write `~/.config/opencode/pstack-models.md` with the `# defaults: 3` line, a `# budget` line with the chosen label and the effort that label names, and one line per role, using the same labels poteto-mode uses. Overwrite the whole file so re-runs stay idempotent. Shape:
 
 ```
 # pstack model configuration. One line per role. Delete a line to fall back to the skill default.
 # `inherit-parent` or `auto` as a value: the role runs on the parent chat model (omit the `subagent` `model`). `#<effort>` sets reasoning effort. Alias entries in a panel list still count toward its fan-out.
-# budget: unlimited (xhigh)
+# defaults: 3
+# budget: large (xhigh)
 feature, refactoring: openai/gpt-6.1-sol#xhigh
 bug-fix: openai/gpt-6.1-sol#xhigh
 perf-issue: openai/gpt-6.1-sol#xhigh
 hillclimb: openai/gpt-6.1-sol#xhigh
 judgment and prose: openai/gpt-6-astra#xhigh
-hardest tasks: openai/gpt-6-astra#xhigh
-how explorer: openai/gpt-6.1-sol#xhigh
-how explainer: openai/gpt-6-astra#xhigh
-why investigators: openai/gpt-6.1-sol#xhigh
-why synthesizer: openai/gpt-6-astra#xhigh
-reflect tooling: openai/gpt-6.1-sol#xhigh
-reflect judgment, divergent, synthesizer: openai/gpt-6-astra#xhigh
 arena runners: openai/gpt-6-astra#xhigh, openai/gpt-6.1-sol#xhigh, openai/gpt-5.6-sol#xhigh
 arena cross-judge pool: openai/gpt-6-astra#xhigh, openai/gpt-6.1-sol#xhigh, openai/gpt-5.6-sol#xhigh
-swarm workers: openai/gpt-6.1-sol#xhigh
-architect runners: openai/gpt-6-astra#xhigh, openai/gpt-6.1-sol#xhigh, openai/gpt-5.6-sol#xhigh
+swarm workers: openai/gpt-6.1-sol#high
 interrogate reviewers: openai/gpt-6-astra#xhigh, openai/gpt-6.1-sol#xhigh, openai/gpt-5.6-sol#xhigh
 ```
 
