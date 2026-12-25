@@ -21,8 +21,10 @@ Resolve the project first, then read its adapter in full before touching a ticke
 
 A project has one settings record, naming its tracker, repositories, default branch, checks, boundaries and ledger:
 
-1. **In the repository:** `docs/agents/project.md` in the main checkout. Projects on Linear use this, so any machine with the repository can read it.
-2. **In the vault:** the `Projects/*.md` note the user names, or whose `root` matches the main checkout. A note without `tracker` means `obsidian`.
+1. **In the control-plane folder:** the `Projects/*.md` note the user names, or whose `root` matches the main checkout. A note without `tracker` means `obsidian`. The folder is `~/workspace/control-plane` on every machine that runs agents: the Obsidian vault where there is one, otherwise a plain folder that needs no Obsidian. Read and edit it as files unless the tracker is `obsidian`.
+2. **In the repository:** `docs/agents/project.md` in the main checkout. Use it only if it already exists; never create one.
+
+Each machine has its own control-plane folder and queues, so run a project's agents on one machine at a time.
 
 If both exist and name different trackers, stop and ask. If neither exists, ask which tracker the project uses before registering it, then follow that adapter's setup. Never guess a tracker or prefix, or put tickets under another project.
 

@@ -113,7 +113,7 @@ Use labels that exist (`linear label list --team ENG`). Ask before creating new 
    ```
 
    Then run that automation check.
-4. Write `docs/agents/project.md` in the project's repository, and leave committing it to the user:
+4. Write `Projects/<project>.md` in this machine's control-plane folder, `~/workspace/control-plane`. Create the folder if it is missing; without Obsidian it needs only `Projects/` and `Execution/`. Put nothing about tickets or agents in the project's repository:
 
    ```markdown
    ---
@@ -122,8 +122,9 @@ Use labels that exist (`linear label list --team ENG`). Ask before creating new 
    linear_workspace: my-workspace
    linear_team: ENG
    linear_project: my-service
+   root: /absolute/path/to/my-service
    default_branch: main
-   ledger: .herdr-scheduler/queue.md
+   ledger: /absolute/path/to/control-plane/Execution/my-service/queue.md
    ---
 
    ## Repositories
@@ -133,6 +134,6 @@ Use labels that exist (`linear label list --team ENG`). Ask before creating new 
    ## Boundaries
    ```
 
-   `ledger` is relative to the main checkout, on the machine where the work runs, so run the project's agents on one machine. If that machine has the `control-plane` vault, `ledger` may be the absolute path of `Execution/<project>/queue.md` there. Keep an existing ledger if there is one. Add a `states:` map only for names that differ. Never put a key in this file.
+   Paths are absolute and belong to this machine. Reports go in `Execution/<project>/notes/` beside the queue. Keep an existing ledger if there is one; the scheduler creates a missing one. Add a `states:` map only for names that differ. Never put a key in this file.
 
 Done when the team, project, states and settings file all agree. Creating tickets needs its own approval.
