@@ -6,11 +6,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--dry-run] [--copy] [--no-herdr] [--uninstall]
+Usage: ./install.sh [--dry-run] [--copy] [--no-herdr] [--links] [--uninstall]
 
   --dry-run    show what would change, touch nothing
   --copy       copy skills instead of symlinking them (default: symlink, so edits are live)
   --no-herdr   skip Herdr integrations
+  --links      only create the config, prompt and mc command links; no skills, pruning or Herdr
   --uninstall  remove everything this script installed
 
 Targets: ~/.claude (Claude Code), ~/.config/opencode (OpenCode), ~/.agents (Pi, also read by OpenCode),
@@ -21,19 +22,22 @@ EOF
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TARGETS=claude,opencode,agents,antigravity
-dry=0 link=--link herdr=1 uninstall=0
+dry=0 link=--link herdr=1 links=0 uninstall=0
 
 while (($#)); do
   case $1 in
     --dry-run) dry=1 ;;
     --copy) link= ;;
     --no-herdr) herdr=0 ;;
+    --links) links=1 ;;
     --uninstall) uninstall=1 ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
   shift
 done
+
+if ((links && uninstall)); then echo "--links and --uninstall cannot be combined" >&2; exit 2; fi
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 run() { if ((dry)); then echo "  [dry-run] $*"; else "$@"; fi; }
@@ -46,12 +50,30 @@ LINKS=(
   "config/AGENTS.md|$HOME/.pi/agent/AGENTS.md"
   "config/herd/AGENTS.md|$HOME/herd/AGENTS.md"
   "config/herd/CLAUDE.md|$HOME/herd/CLAUDE.md"
+  "prompts/scheduler|$HOME/.pi/agent/prompts/scheduler"
+  "prompts/scheduler/copilot.md|$HOME/.pi/agent/prompts/copilot.md"
+  "prompts/scheduler/scheduler.md|$HOME/.pi/agent/prompts/scheduler.md"
+  "scripts/mc|$HOME/.local/bin/mc"
+)
+
+# Retire old Pi aliases only when they still point to the links we installed.
+RETIRED_LINKS=(
+  "prompts/mission-control|$HOME/.pi/agent/prompts/mission-control"
+  "prompts/mission-control/mission.md|$HOME/.pi/agent/prompts/mission.md"
+  "prompts/mission-control/mission.md|$HOME/.pi/agent/prompts/lead.md"
+  "prompts/mission-control/mission.md|$HOME/.pi/agent/prompts/firstmate.md"
+  "prompts/mission-control/captain.md|$HOME/.pi/agent/prompts/captain.md"
 )
 
 link_file() {
   local src=$REPO/$1 dest=$2
   [[ -e $src ]] || return 0
   if [[ -L $dest && $(readlink "$dest") == "$src" ]]; then return; fi
+  if [[ -L $dest && $(readlink "$dest") == "$REPO"/* ]]; then
+    echo "  relink $dest -> $src"
+    run ln -sfn "$src" "$dest"
+    return
+  fi
   if [[ -e $dest || -L $dest ]]; then
     echo "  skip  $dest (exists and is not managed by agent-setup)"
     return
@@ -69,15 +91,24 @@ unlink_file() {
   fi
 }
 
+install_links() {
+  local l
+  say "Links"
+  for l in "${RETIRED_LINKS[@]}"; do unlink_file "${l%%|*}" "${l#*|}"; done
+  for l in "${LINKS[@]}"; do link_file "${l%%|*}" "${l#*|}"; done
+}
+
 if ((uninstall)); then
   say "Removing installed skills and agents"
   args=(--uninstall --target "$TARGETS")
   ((dry)) && args+=(--dry-run)
   python3 "$REPO/scripts/port.py" "${args[@]}"
   say "Removing links"
-  for l in "${LINKS[@]}"; do unlink_file "${l%%|*}" "${l#*|}"; done
+  for l in "${LINKS[@]}" "${RETIRED_LINKS[@]}"; do unlink_file "${l%%|*}" "${l#*|}"; done
   exit 0
 fi
+
+if ((links)); then install_links; exit 0; fi
 
 say "Validating repository"
 python3 "$REPO/scripts/check.py" --source "$REPO"
@@ -93,8 +124,7 @@ if ((!dry)); then
   echo "$REPO" >"$HOME/.config/agent-setup/repo"
 fi
 
-say "Links"
-for l in "${LINKS[@]}"; do link_file "${l%%|*}" "${l#*|}"; done
+install_links
 
 if ((herdr)) && command -v herdr >/dev/null; then
   say "Herdr integrations"

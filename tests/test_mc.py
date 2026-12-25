@@ -1,0 +1,256 @@
+"""Check the mc launcher against stub harnesses; never starts agents."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+MC = ROOT / "scripts/mc"
+
+
+class LauncherTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.cache = self.tmp / "cache"
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        for name in ("pi", "claude", "copilot", "agy"):
+            stub = bin_dir / name
+            stub.write_text(f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+            stub.chmod(0o755)
+        self.env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+                        AGENT_SETUP_CACHE=str(self.cache), HOME=str(self.tmp),
+                        XDG_STATE_HOME=str(self.tmp / "state"))
+        self.env.pop("HC_TERMINAL_ID", None)
+
+    def mc(self, *args):
+        return subprocess.run([sys.executable, str(MC), *args], env=self.env,
+                              capture_output=True, text=True, check=True).stdout
+
+    def assert_clean(self, prompt, start):
+        self.assertTrue(prompt.startswith(start), prompt[:80])
+        self.assertNotIn("${@", prompt)
+        self.assertNotIn("argument-hint", prompt)
+
+    def test_pi_and_claude_append_only_the_chosen_role(self):
+        for harness in ("pi", "claude"):
+            for role, start in (("copilot", "I am the user."),
+                                ("scheduler", "You are the scheduler")):
+                with self.subTest(harness=harness, role=role):
+                    args = json.loads(self.mc(role, "demo", "Say hi", "--harness", harness))
+                    self.assertEqual(args.count("--append-system-prompt"), 1)
+                    self.assert_clean(args[args.index("--append-system-prompt") + 1], start)
+                    self.assertEqual(args[-1], "Project: demo. Say hi")
+
+    def test_copilot_and_agy_load_generated_agent(self):
+        cases = {"copilot": (".github/agents/{}.agent.md", "disable-model-invocation: true"),
+                 "agy": (".agents/agents/{}.md", "subagent: false")}
+        for harness, (path, manual_only) in cases.items():
+            for role, identity, start in (
+                    ("copilot", "Your role is Copilot", "I am the user."),
+                    ("scheduler", "Your role is scheduler", "You are the scheduler")):
+                with self.subTest(harness=harness, role=role):
+                    args = json.loads(self.mc(role, "demo", "--harness", harness))
+                    name = args[args.index("--agent") + 1]
+                    self.assertEqual(name, f"mc-{role}")
+                    root = Path(args[args.index("--add-dir") + 1])
+                    _, header, body = (root / path.format(name)).read_text().split("---\n", 2)
+                    self.assertIn(f"name: {name}\n", header)
+                    self.assertIn(manual_only, header)
+                    first, rest = body.split("\n\n", 1)
+                    self.assertTrue(first.startswith(identity))
+                    self.assert_clean(rest, start)
+                    self.assertEqual(args[-2], "-i")
+
+    def test_extra_flags_and_idle_scheduler(self):
+        for harness in ("pi", "claude", "copilot", "agy"):
+            args = json.loads(self.mc("scheduler", "demo", "--harness", harness, "--", "--model", "x"))
+            self.assertEqual(args[args.index("--model") + 1], "x")
+            self.assertIn("Stay idle", args[-1])
+
+    def test_dry_run_writes_and_starts_nothing(self):
+        out = self.mc("copilot", "demo", "--harness", "copilot", "--dry-run")
+        self.assertTrue(out.startswith("copilot "))
+        self.assertFalse(self.cache.exists())
+
+    def test_one_live_scheduler_per_project(self):
+        (self.tmp / "bin/pi").write_text("#!/bin/sh\necho up\nexec sleep 30\n")
+        first = subprocess.Popen([sys.executable, str(MC), "scheduler", "Demo", "Go"],
+                                 env=self.env, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(first.stdout.close)
+        self.addCleanup(first.wait)
+        self.addCleanup(first.kill)
+        self.assertEqual(first.stdout.readline(), "up\n")
+        self.assertIn(f"pid={first.pid}", self.mc("status", "demo"))
+        for flags in ([], ["--bg"], ["--harness", "claude"]):
+            again = subprocess.run([sys.executable, str(MC), "scheduler", "demo", "Go", *flags],
+                                   env=self.env, capture_output=True, text=True)
+            self.assertEqual(again.returncode, 1)
+            self.assertIn("scheduler running", again.stderr)
+        self.mc("scheduler", "other", "Go", "--harness", "claude")
+        first.kill()
+        first.wait()
+        self.mc("scheduler", "demo", "Go", "--harness", "claude")
+
+    def test_background_launch_reaches_the_harness(self):
+        # A stub hc that runs what follows "--", as Core would.
+        hc = self.tmp / "bin/hc"
+        hc.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do echo "$1" >&2; shift; done\nshift\nexec "$@"\n')
+        hc.chmod(0o755)
+        for harness in ("pi", "claude", "copilot", "agy"):
+            args = json.loads(self.mc("scheduler", "demo", "Do it", "--harness", harness, "--bg",
+                                      "--", "--model", "x"))
+            self.assertEqual(args[-1], "Project: demo. Do it")
+            self.assertEqual(args[args.index("--model") + 1], "x")
+
+    def test_workers_in_every_harness(self):
+        hc = self.tmp / "bin/hc"
+        hc.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+        hc.chmod(0o755)
+        for harness in ("pi", "claude", "copilot", "agy"):
+            with self.subTest(harness):
+                args = json.loads(self.mc("worker", "coder-bug26", "Fix it", "--harness", harness))
+                self.assertTrue(args[-1].startswith("Fix it\n\nWorking rules"))
+                self.assertEqual("--context-cap" in args, harness == "pi")
+                self.assertEqual("--autocompact" in args, harness == "claude")
+                self.assertEqual("-i" in args, harness in ("copilot", "agy"))
+                self.assertEqual("Coder · bug26" in args, harness != "agy")
+                self.assertNotIn("--append-system-prompt", args)
+                self.assertNotIn("--agent", args)
+        self.assertFalse((self.tmp / "state").exists())
+
+    def review(self, *args, commits=2, tools=("nvim", "herdr-app"), plugin=True):
+        """Run mc review on a small repo against stub hc and herdr-app; return result, tabs, base."""
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        for number in range(commits + 1):
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", f"step {number}"], check=True)
+        base = subprocess.run([*git, "rev-parse", f"HEAD~{commits}"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+        log = self.tmp / "calls"
+        log.touch()
+        # The caller t2 is hidden; its parent t1 is the visible Copilot.
+        stub = f"""#!{sys.executable}
+import json, sys
+if sys.argv[1] == "get":
+    print(json.dumps({{"t2": {{"parent": "t1", "labels": {{}}}},
+                      "t1": {{"labels": {{"herdr.space": "sp1"}}}}}}[sys.argv[2]]))
+else:
+    open({str(log)!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")
+    print(json.dumps({{"tab": "tab9", "terminal": "t9"}}))
+"""
+        bin_dir = self.tmp / "tools"
+        bin_dir.mkdir()
+        for name in ("hc", *tools):
+            (bin_dir / name).write_text(stub)
+            (bin_dir / name).chmod(0o755)
+        (bin_dir / "git").symlink_to(shutil.which("git"))
+        (self.tmp / "plugin").mkdir()
+        if plugin:
+            (self.tmp / "plugin/start.lua").touch()
+        env = dict(self.env, PATH=str(bin_dir), HC_TERMINAL_ID="t2",
+                   MC_REVIEW_PLUGIN=str(self.tmp / "plugin"))
+        result = subprocess.run([sys.executable, str(MC), "review", "JT-016", "--cwd", str(repo),
+                                 "--base", base, *args], env=env, capture_output=True, text=True)
+        return result, [json.loads(line) for line in log.read_text().splitlines()], base
+
+    def test_review_opens_all_commits_in_a_tab(self):
+        for args, focus in (((), False), (("--bg", "--by-commit", "--side-by-side"), True)):
+            with self.subTest(args):
+                self.setUp()
+                result, (tab,), base = self.review(*args)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(tab[:2], ["do", "tab.new"])
+                self.assertEqual(tab[tab.index("--name") + 1], "review · JT-016")
+                self.assertEqual(tab[tab.index("--space") + 1], "sp1")
+                self.assertEqual("--focus" in tab, focus)
+                command = json.loads(tab[tab.index("--argv") + 1])[-5:]
+                self.assertEqual(command[:2], ["nvim", "--cmd"])
+                setup = json.loads(command[2].removeprefix("let g:commit_review_open = json_decode('")
+                                   .removesuffix("')"))
+                self.assertEqual((setup["name"], setup["base"], setup["to"], setup["readonly"]),
+                                 ("JT-016", base, "t2", True))
+                self.assertEqual(setup["by_commit"], "--by-commit" in args)
+                self.assertEqual(setup["side_by_side"], "--side-by-side" in args)
+                # copilot.md tells the Copilot to recognize this opening.
+                self.assertTrue(setup["intro"].startswith("Review of JT-016 by me, the user"))
+                self.assertEqual(command[3:], ["-S", str(self.tmp / "plugin/start.lua")])
+                self.assertIn("step 1", result.stdout)
+                self.assertIn("step 2", result.stdout)
+
+    def test_review_without_commits_or_app_opens_nothing(self):
+        for options, message in (({"commits": 0}, "no commits since"),
+                                 ({"plugin": False}, "the review plugin is missing"),
+                                 ({"tools": ("nvim",)}, "review by hand: cd ")):
+            with self.subTest(message):
+                self.setUp()
+                result, tabs, _ = self.review(**options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(tabs, [])
+
+    def test_review_needs_a_real_base(self):
+        for args, message in ((["review", "JT-016"], "review needs --base"),
+                              (["review", "JT-016", "--base", "nope"], "is not a commit"),
+                              (["worker", "coder-x", "Fix", "--harness", "pi", "--base", "HEAD"],
+                               "only review takes it")):
+            with self.subTest(args):
+                result = subprocess.run([sys.executable, str(MC), *args, "--cwd", str(self.tmp)],
+                                        env=self.env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_worker_needs_role_brief_and_harness(self):
+        for args in (["bug26", "Fix", "--harness", "pi"], ["coder-" + "x" * 30, "Fix", "--harness", "pi"],
+                     ["coder-bug26", "--harness", "pi"], ["coder-bug26", "Fix"]):
+            result = subprocess.run([sys.executable, str(MC), "worker", *args],
+                                    env=self.env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, args)
+
+    def test_context_cap(self):
+        def flag(args, name):
+            return args[args.index(name) + 1]
+        pi = json.loads(self.mc("copilot", "demo"))
+        self.assertEqual(flag(pi, "--context-cap"), "100000")
+        self.assertTrue(Path(flag(pi, "--extension")).is_file())
+        self.assertEqual(flag(json.loads(self.mc("copilot", "demo", "--cap", "60000")), "--context-cap"), "60000")
+        self.assertNotIn("--extension", json.loads(self.mc("copilot", "demo", "--cap", "0")))
+        # Claude Code rejects a window under 100k, and the caller's own flag wins.
+        self.assertEqual(flag(json.loads(self.mc("copilot", "demo", "--harness", "claude", "--cap", "60000")), "--autocompact"), "100000")
+        self.assertEqual(flag(json.loads(self.mc("copilot", "demo", "--harness", "claude")), "--autocompact"), "133000")
+        own = json.loads(self.mc("copilot", "demo", "--harness", "claude", "--", "--autocompact", "auto"))
+        self.assertEqual(own.count("--autocompact"), 1)
+
+    def test_own_session_choice_wins(self):
+        self.assertIn("--session-id", json.loads(self.mc("copilot", "demo")))
+        self.assertNotIn("--session-id", json.loads(self.mc("copilot", "demo", "--", "--continue")))
+
+    def test_links_mode_installs_only_links(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        run = lambda *flags: subprocess.run(["bash", str(ROOT / "install.sh"), *flags],
+                                            env=dict(self.env, HOME=str(home)),
+                                            capture_output=True, text=True)
+        self.assertEqual(run("--links", "--dry-run").returncode, 0)
+        self.assertEqual(list(home.iterdir()), [])
+        self.assertEqual(run("--links").returncode, 0)
+        link = home / ".local/bin/mc"
+        self.assertEqual(link.resolve(), MC)
+        out = subprocess.run([str(link), "copilot", "demo", "--dry-run"], env=self.env,
+                             capture_output=True, text=True, check=True).stdout
+        self.assertTrue(out.startswith("pi "))
+        self.assertFalse((home / ".claude/skills").exists())
+        self.assertFalse((home / ".agents").exists())
+        self.assertEqual(run("--links", "--uninstall").returncode, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

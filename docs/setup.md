@@ -13,6 +13,8 @@ cd ~/workspace/agent-setup
 
 Needs `git` and `python3`.
 
+`mc review` also needs Neovim 0.11 and the [`commit-review.nvim`](https://github.com/atm1020/commit-review.nvim) plugin. It uses the copy that lazy.nvim installed, else a clone next to this repo. `MC_REVIEW_PLUGIN` names another path.
+
 ## Layout
 
 | Path | What | Installed to |
@@ -59,6 +61,15 @@ The original `herdr-scheduler` skill adds a lightweight, FirstMate-inspired queu
 To schedule across several repos, run the coordinator in its own control room instead of inside one of them: `config/herd/AGENTS.md` installs to `~/herd/AGENTS.md`, and a session started there (`opencode ~/herd`, `cd ~/herd && pi`, or `cd ~/herd && claude`) reads it, loads the skill, and keeps one queue at `~/herd/queue.md` covering every repo. Workers still run in the real repos, each in its own tab with that repo as its working directory. The charter is thin on purpose: a repo table, the queue location, and what needs approval. Nothing is schedulable until it has a row in that table, so putting a repo in scope means editing `config/herd/AGENTS.md` (symlinked, so the edit is live at once). `~/herd` is deliberately not a git repo, so queue state is never committed. Pi asks once whether to trust the directory's files; `pi --append-system-prompt ~/herd/AGENTS.md` works from anywhere instead.
 
 For a single project, queue state defaults to `.herdr-scheduler/queue.md` in it. Ask to “resume the Herdr queue” to reconcile existing workers before dispatching more. It requires a Herdr-managed session and the selected worker CLI. Workers default to the coordinator's harness (Pi, OpenCode, or Claude Code); explicit queue-wide or per-task choices can mix supported harnesses. Prompts and results pass through Herdr, with the coordinator relaying between workers. It does not install FirstMate, a persistent watcher, or timed/unattended execution. Install it through the normal installer; no separate service setup is needed.
+
+### Tickets
+
+The original `ticket-manager` skill holds the ticket rules, plus one adapter per tracker. Each project uses one tracker, and groups its tickets by feature; each feature records its branch and the branch it merges into.
+
+- **Obsidian (default):** the `control-plane` vault, for projects on the machine that has it. Needs the Obsidian CLI (**Settings → General → Command line interface**).
+- **Linear:** for projects worked on from a machine without the vault, such as a remote one, or any project you choose. Needs [schpet/linear-cli](https://github.com/schpet/linear-cli#install), a community tool, and a login on each machine; see [Log in](../skills/ticket-manager/LINEAR.md#log-in). The project's repository holds its settings in `docs/agents/project.md`.
+
+`/to-tickets` is locally modified to publish to the project's tracker by default; name another one to override it for one run. Scheduling stays with `herdr-scheduler` or the project's scheduler.
 
 ## Syncing upstream skills
 

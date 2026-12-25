@@ -1,0 +1,406 @@
+#!/usr/bin/env python3
+"""Start the Copilot or a scheduler with its prompt loaded, or a worker with its brief."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+
+PROMPTS = Path(__file__).resolve().parents[1] / "prompts/scheduler"
+ROLES = {
+    "copilot": ("copilot.md", "Copilot",
+                "Give me a brief read-only project update and wait for direction."),
+    "scheduler": ("scheduler.md", "Scheduler",
+                 "No order yet. Stay idle: do not launch, claim or change anything."),
+}
+
+WORKER_NAME = re.compile(r"(coder|reviewer|tester|investigator|researcher)-([a-z0-9_-]+)")
+
+SESSION_FLAGS = {"-c", "--continue", "-r", "--resume", "--session", "--session-id", "--fork",
+                 "--no-session", "--connect"}
+
+# Every reply re-reads the whole context, so sessions compact themselves above this size.
+CONTEXT_CAP = 100_000
+# Claude Code compacts about 33k below its --autocompact window (measured), and takes 100k or more.
+CLAUDE_HEADROOM = 33_000
+CLAUDE_MIN_WINDOW = 100_000
+PI_CAP = Path(__file__).resolve().with_name("pi-context-cap.ts")
+# The review plugin: installed by lazy.nvim, or cloned next to this repo.
+INSTALLED = (Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+             / "nvim/lazy/commit-review.nvim")
+REVIEW = Path(os.environ.get("MC_REVIEW_PLUGIN")
+              or (INSTALLED if INSTALLED.is_dir()
+                  else Path(__file__).resolve().parents[2] / "commit-review.nvim")) / "start.lua"
+
+# Fewer replies and smaller tool output are the other two ways to re-read less.
+WORKER_RULES = """
+
+Working rules, to keep token use down (every reply re-reads your whole context):
+- Make independent tool calls together in one reply.
+- Search first, then read only the parts of a file you need. Do not re-read what you already have.
+- Limit command output: show failures and the last lines, and send long logs to a file.
+- Your context may be compacted at any time. After each finished step, save findings, decisions and
+  the next step to your report file, and re-read that file if you lose track.
+- Do not skip a needed check to save tokens.
+
+If you change code, commit in small steps that each work and can be reviewed alone, following the
+steps in this brief if it lists them. Neither tiny fragments nor one mega commit. If the
+brief names a ticket, end each commit subject with its ID, such as "(JT-016)". Do not push."""
+
+# Without this, Copilot CLI confuses its product name with the "Copilot" role.
+IDENTITY = {
+    "copilot": "Your role is Copilot, the user's point of contact. It does not mean the "
+               "GitHub Copilot CLI product.",
+    "scheduler": "Your role is scheduler. You are not the Copilot, even if this program is "
+                "called GitHub Copilot CLI: here, the Copilot is a separate agent that sends you "
+                "orders. You alone write the execution queue.",
+}
+
+
+def role_prompt(name):
+    """The prompt body, without frontmatter or Pi's slash-command placeholder line."""
+    text = (PROMPTS / name).read_text()
+    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+    text = re.sub(r"^Initial request: \$\{@.*\n?", "", text, flags=re.M)
+    if "${@" in text or "$ARGUMENTS" in text:
+        sys.exit(f"mc: {name} still has a slash-command placeholder")
+    return text.strip() + "\n"
+
+
+def write_agent(root, harness, role, prompt):
+    """Copilot CLI and agy have no append flag, so give them a custom agent only mc loads."""
+    name = f"mc-{role}"
+    if harness == "copilot":
+        agent = root / f".github/agents/{name}.agent.md"
+        manual_only = "disable-model-invocation: true"
+    else:
+        agent = root / f".agents/agents/{name}.md"
+        manual_only = "subagent: false"
+    agent.parent.mkdir(parents=True, exist_ok=True)
+    header = (f"---\nname: {name}\ndescription: {role} role for mc.\n"
+              f"{manual_only}\n---\n")
+    with tempfile.NamedTemporaryFile("w", dir=agent.parent, delete=False) as tmp:
+        tmp.write(f"{header}{IDENTITY[role]}\n\n{prompt}")
+    os.replace(tmp.name, agent)
+
+
+def cap_flags(harness, cap, extra):
+    """Flags that make the CLI compact itself above the cap. Copilot CLI and agy have none."""
+    if harness == "pi" and cap:
+        return ["--extension", str(PI_CAP), "--context-cap", str(cap)]
+    if harness == "claude" and cap and not any(a.split("=")[0] == "--autocompact" for a in extra):
+        return ["--autocompact", str(max(cap + CLAUDE_HEADROOM, CLAUDE_MIN_WINDOW))]
+    return []
+
+
+def build(harness, role, title, prompt, message, extra, agent_root, session):
+    # The caller's own --resume, --continue or similar wins over a fresh session ID.
+    if session and not any(a.split("=")[0] in SESSION_FLAGS for a in extra):
+        extra = ["--session-id", session, *extra]
+    if harness == "pi":
+        return ["pi", "--name", title, "--append-system-prompt", prompt, *extra, message]
+    if harness == "claude":
+        # --add-dir takes several values, so another flag must follow it.
+        return ["claude", *extra, "--add-dir", str(PROMPTS), "--name", title,
+                "--append-system-prompt", prompt, message]
+    if harness == "agy":  # no session name or ID flag
+        return ["agy", *extra, "--add-dir", str(agent_root), "--add-dir", str(PROMPTS),
+                "--agent", f"mc-{role}", "-i", message]
+    return ["copilot", *extra, "--add-dir", str(agent_root), "--add-dir", str(PROMPTS),
+            "--agent", f"mc-{role}", "--name", title, "-i", message]
+
+
+def build_worker(harness, title, brief, extra, session):
+    """A plain session: a worker gets its brief and the repo's own instructions, no role prompt."""
+    if harness == "agy":
+        return ["agy", *extra, "-i", brief]
+    if not any(a.split("=")[0] in SESSION_FLAGS for a in extra):
+        extra = ["--session-id", session, *extra]
+    first = ["-i", brief] if harness == "copilot" else [brief]
+    # --name goes last so it ends any flag in extra that takes several values.
+    return [harness, *extra, "--name", title, *first]
+
+
+def started(pid):
+    """When a process started, or "" if it is gone. Guards against reused PIDs."""
+    out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                         env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+    return out.stdout.strip()
+
+
+def project_key(project):
+    return hashlib.sha256(project.strip().lower().encode()).hexdigest()[:8]
+
+
+def record_path(project):
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    return state / f"agent-setup/schedulers/{project_key(project)}.json"
+
+
+def live_scheduler(project):
+    """The record of this project's running scheduler, or None."""
+    try:
+        record = json.loads(record_path(project).read_text())
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        sys.exit(f"mc: unreadable record {record_path(project)}; check for a live scheduler first")
+    return record if started(record["pid"]) == record["started"] else None
+
+
+def describe(record):
+    where = f" terminal={record['terminal']}" if record.get("terminal") else ""
+    return (f"scheduler running: project={record['project']} harness={record['harness']} "
+            f"pid={record['pid']}{where} cwd={record['cwd']}")
+
+
+def refuse_second(project):
+    record = live_scheduler(project)
+    if record:
+        sys.exit(f"mc: {describe(record)}\nSend it the order instead of starting a second one.")
+
+
+def claim(project, harness, session):
+    """Record this process as the scheduler. exec keeps the PID, so the record ends with it."""
+    path = record_path(project)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_suffix(".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        refuse_second(project)
+        record = {"project": project, "harness": harness, "pid": os.getpid(),
+                  "started": started(os.getpid()), "cwd": os.getcwd(), "session_id": session,
+                  "terminal": os.environ.get("HC_TERMINAL_ID")}
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
+            json.dump(record, tmp)
+        os.replace(tmp.name, path)
+
+
+def session_file(record):
+    """The harness's own log for the recorded session, once it exists."""
+    home, session = Path.home(), record.get("session_id")
+    if not session:
+        return None
+    pi = Path(os.environ.get("PI_CODING_AGENT_DIR") or home / ".pi/agent")
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    copilot = Path(os.environ.get("COPILOT_HOME") or home / ".copilot")
+    root, pattern = {"pi": (pi / "sessions", f"*/*{session}.jsonl"),
+                     "claude": (claude / "projects", f"*/{session}.jsonl"),
+                     "copilot": (copilot / "session-state", f"{session}/events.jsonl"),
+                     }[record["harness"]]
+    return next(iter(root.glob(pattern)), None)
+
+
+def status(project):
+    record = live_scheduler(project)
+    if not record:
+        print("no scheduler started by mc is running for this project; "
+              "one started another way would not show here")
+        return 1
+    print(describe(record))
+    print(f"session={session_file(record) or 'unknown'}")
+    return 0
+
+
+def in_background(name, command):
+    """The hc command that runs this one in a hidden Herdr Core terminal."""
+    if not shutil.which("hc"):
+        sys.exit("mc: a background launch needs Herdr Core (hc) on PATH")
+    # Core's own environment may lack the harness on PATH.
+    keep = [f"{k}={os.environ[k]}" for k in ("PATH", "XDG_STATE_HOME", "AGENT_SETUP_CACHE")
+            if os.environ.get(k)]
+    return ["hc", "run", "--bg", "--name", name, "--cwd", os.getcwd(), "--",
+            "/usr/bin/env", *keep, *command]
+
+
+def json_output(*command):
+    """A command's JSON output, or None if it is missing, fails or prints something else."""
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+        return json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def visible_space():
+    """The Herdr space of the nearest terminal above this one that has a pane, or None."""
+    terminal, seen = os.environ.get("HC_TERMINAL_ID"), set()
+    while terminal and terminal not in seen:
+        seen.add(terminal)
+        info = json_output("hc", "get", terminal) or {}
+        space = (info.get("labels") or {}).get("herdr.space")
+        if space:
+            return space
+        terminal = info.get("parent")
+    return None
+
+
+def vim_string(text):
+    return "'" + text.replace("'", "''") + "'"
+
+
+def open_review(args):
+    """Open a finished change in the user's Neovim, in a new Herdr tab."""
+    def git(*command):
+        return subprocess.run(["git", *command], capture_output=True, text=True)
+
+    found = git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{args.base}^{{commit}}")
+    if found.returncode:
+        sys.exit(f"mc: --base {args.base} is not a commit in {os.getcwd()}")
+    base = found.stdout.strip()
+    commits = git("log", "--reverse", "--first-parent", "--oneline", f"{base}..HEAD").stdout.strip()
+    if not commits:
+        sys.exit(f"mc: no commits since {args.base} in {os.getcwd()}")
+    # The caller is normally the Copilot; the plugin checks that it is an agent before sending.
+    setup = {"name": args.project, "base": base, "to": os.environ.get("HC_TERMINAL_ID", ""),
+             "readonly": True, "by_commit": args.by_commit,
+             "side_by_side": args.side_by_side,
+             "intro": f"Review of {args.project} by me, the user (worktree {os.getcwd()}, "
+                      f"commits after {base[:8]})."}
+    command = ["nvim", "--cmd", f"let g:commit_review_open = json_decode({vim_string(json.dumps(setup))})",
+               "-S", str(REVIEW)]
+    by_hand = f"cd {shlex.quote(os.getcwd())} && {shlex.join(command)}"
+    if args.dry_run:
+        print(by_hand)
+        return
+    print(commits)
+    if git("status", "--porcelain").stdout.strip():
+        print("mc: the worktree also has uncommitted changes, which the review may show",
+              file=sys.stderr)
+    if not REVIEW.is_file():
+        sys.exit(f"mc: the review plugin is missing; install atm1020/commit-review.nvim in Neovim, "
+                 f"or clone it to {REVIEW.parent}")
+    for tool in ("nvim", "herdr-app"):
+        if not shutil.which(tool):
+            sys.exit(f"mc: {tool} is not on PATH; review by hand: {by_hand}")
+    space = visible_space()
+    tab = json_output(
+        "herdr-app", "do", "tab.new", "--name", f"review · {args.project}", "--folder", os.getcwd(),
+        *(["--space", space] if space else []), *(["--focus", "false"] if args.bg else []),
+        "--argv", json.dumps(["/usr/bin/env", f"PATH={os.environ['PATH']}", *command]))
+    if not (tab or {}).get("terminal"):
+        sys.exit(f"mc: could not open a tab; review by hand: {by_hand}")
+    print(f"mc: opened the tab \"review · {args.project}\" ({tab['terminal']})")
+
+
+def start_worker(args, extra):
+    match = WORKER_NAME.fullmatch(args.project)
+    if not match or len(args.project) > 32:
+        sys.exit("mc: name a worker <role>-<task>, lowercase, up to 32 characters; "
+                 "roles: coder, reviewer, tester, investigator, researcher")
+    if not args.request:
+        sys.exit("mc: a worker needs its brief")
+    session = str(uuid.uuid4())
+    title = f"{match[1].capitalize()} · {match[2]}"
+    worker = build_worker(args.harness, title, args.request + WORKER_RULES,
+                          [*cap_flags(args.harness, args.cap, extra), *extra], session)
+    command = in_background(args.project, worker)
+    if args.dry_run:
+        print(shlex.join(command))
+        return
+    if not shutil.which(args.harness):
+        sys.exit(f"mc: {args.harness} is not on PATH")
+    print(f"mc: session_id={session if session in worker else 'unknown'}", file=sys.stderr, flush=True)
+    os.execvp(command[0], command)
+
+
+def main():
+    argv = sys.argv[1:]
+    split = argv.index("--") if "--" in argv else len(argv)
+    argv, extra = argv[:split], argv[split + 1:]
+    parser = argparse.ArgumentParser(
+        prog="mc", description=__doc__,
+        usage="mc {copilot,scheduler} PROJECT [REQUEST] [--harness pi|claude|copilot|agy] "
+              "[--cwd DIR] [--cap TOKENS] [--bg] [--dry-run] [-- HARNESS FLAGS]\n"
+              "       mc worker ROLE-TASK BRIEF --harness NAME [--cwd DIR] [--cap TOKENS] [--dry-run] "
+              "[-- HARNESS FLAGS]\n       mc review TICKET --base COMMIT [--cwd WORKTREE] [--by-commit]\n"
+              "                 [--side-by-side] [--bg] [--dry-run]"
+              "\n       mc status PROJECT",
+        epilog="Flags after -- go to the harness, for example: "
+               "mc copilot my-project -- --model NAME")
+    parser.add_argument("role", choices=(*ROLES, "worker", "review", "status"))
+    parser.add_argument("project", help="project ID, the worker's name, or the ticket to review")
+    parser.add_argument("request", nargs="?", help="first message: a request, order or brief")
+    parser.add_argument("--harness", choices=("pi", "claude", "copilot", "agy"),
+                        help="default: pi; a worker must name one")
+    parser.add_argument("--cwd", help="folder to start in (default: the current one)")
+    parser.add_argument("--base", metavar="COMMIT",
+                        help="review: show the commits after this one")
+    parser.add_argument("--by-commit", action="store_true",
+                        help="review: start with the first commit instead of all changes together")
+    parser.add_argument("--side-by-side", action="store_true",
+                        help="review: show before and after in two columns")
+    parser.add_argument("--bg", action="store_true",
+                        help="scheduler: start hidden in Herdr Core and return; "
+                             "review: open the tab without switching to it")
+    parser.add_argument("--cap", type=int, default=CONTEXT_CAP, metavar="TOKENS",
+                        help="compact the session above this size (default: %(default)s; 0 turns it "
+                             "off; Claude Code's minimum is about 67000; no effect in copilot and agy)")
+    parser.add_argument("--dry-run", action="store_true", help="print the command, start nothing")
+    args = parser.parse_args(argv)
+    if args.role == "status":
+        sys.exit(status(args.project))
+    if args.role == "worker" and not args.harness:
+        parser.error("name the worker's --harness; it is never assumed")
+    if bool(args.base) != (args.role == "review"):
+        parser.error("review needs --base, and only review takes it")
+    if (args.by_commit or args.side_by_side) and args.role != "review":
+        parser.error("only review takes --by-commit and --side-by-side")
+    args.harness = args.harness or "pi"
+    if args.bg and args.role == "copilot":
+        parser.error("--bg is not for the copilot role; talk to it in your own terminal")
+    if args.cwd:
+        try:
+            os.chdir(Path(args.cwd).expanduser())
+        except OSError as error:
+            sys.exit(f"mc: {error}")
+
+    if args.role == "worker":
+        start_worker(args, extra)
+        return
+    if args.role == "review":
+        open_review(args)
+        return
+
+    filename, label, default = ROLES[args.role]
+    prompt = role_prompt(filename)
+    message = f"Project: {args.project}. {args.request or default}"
+    cache = Path(os.environ.get("AGENT_SETUP_CACHE") or Path.home() / ".cache/agent-setup")
+    agent_root = cache / "mc"
+    session = None if args.harness == "agy" else str(uuid.uuid4())
+    command = build(args.harness, args.role, f"{label} · {args.project}",
+                    prompt, message, [*cap_flags(args.harness, args.cap, extra), *extra],
+                    agent_root, session)
+    harness = command[0]
+    if args.bg:
+        # The inner mc claims the project, then becomes the harness.
+        command = in_background(f"scheduler-{project_key(args.project)}", [
+            sys.executable, str(Path(__file__).resolve()), "scheduler", args.project,
+            *([args.request] if args.request else []), "--harness", args.harness,
+            "--cap", str(args.cap), "--", *extra])
+    if args.dry_run:
+        print(shlex.join(f"<{filename}: {len(prompt)} characters>" if a == prompt else a
+                         for a in command))
+        return
+    if not shutil.which(harness):
+        sys.exit(f"mc: {harness} is not on PATH")
+    if args.bg:
+        refuse_second(args.project)
+    else:
+        if args.harness in ("copilot", "agy"):
+            write_agent(agent_root, args.harness, args.role, prompt)
+        if args.role == "scheduler":
+            known = session if session in command else None
+            claim(args.project, args.harness, known)
+    os.execvp(command[0], command)
+
+
+if __name__ == "__main__":
+    main()
