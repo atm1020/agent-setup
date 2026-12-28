@@ -1,4 +1,6 @@
 """Check the mc launcher against stub harnesses; never starts agents."""
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -103,6 +106,110 @@ class LauncherTests(unittest.TestCase):
         self.assertIn(f"{repo} Project: demo.", result.stdout)
         result = subprocess.run(picker, input="q\n", env=self.env, capture_output=True, text=True, check=True)
         self.assertNotIn("Project:", result.stdout)
+
+    def start(self, *args):
+        """A live mc session: it is running once the stub harness has printed."""
+        (self.tmp / "bin/pi").write_text("#!/bin/sh\necho up\nexec sleep 30\n")
+        proc = subprocess.Popen([sys.executable, str(MC), *args], env=self.env,
+                                stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline(), "up\n")
+        return proc
+
+    def refused(self, *args):
+        result = subprocess.run([sys.executable, str(MC), *args], env=self.env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        return result.stderr
+
+    def test_project_wide_session_blocks_feature_sessions_and_duplicates(self):
+        for live in ("copilot", "scheduler"):
+            proc = self.start(live, "demo")
+            for role in ("copilot", "scheduler"):
+                with self.subTest(live=live, role=role):
+                    error = self.refused(role, "Demo", "--feature", "search", "--harness", "claude")
+                    self.assertIn("cannot overlap", error)
+            self.assertIn(f"{live} running:", self.refused(live, "Demo", "--harness", "claude"))
+            proc.kill()
+            proc.wait()
+
+    def test_background_launch_is_refused_in_an_occupied_scope(self):
+        # hc is absent: a launch that got past the refusal would fail differently.
+        proc = self.start("scheduler", "demo", "--feature", "search")
+        self.assertIn("cannot overlap", self.refused("scheduler", "demo", "--bg"))
+        self.assertIn("scheduler running:",
+                      self.refused("scheduler", "demo", "--feature", "search", "--bg"))
+        proc.kill()
+        proc.wait()
+        self.start("scheduler", "demo")
+        self.assertIn("cannot overlap",
+                      self.refused("scheduler", "demo", "--feature", "search", "--bg"))
+
+    def test_old_record_without_role_or_feature_still_blocks(self):
+        # The record the desktop mc writes, byte for byte in its keys.
+        sleeper = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(sleeper.wait)
+        self.addCleanup(sleeper.kill)
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(sleeper.pid)], check=True,
+                                 env=dict(os.environ, LC_ALL="C", TZ="UTC"),
+                                 capture_output=True, text=True).stdout.strip()
+        folder = self.tmp / "state/agent-setup/schedulers"
+        folder.mkdir(parents=True)
+        (folder / f"{hashlib.sha256(b'demo').hexdigest()[:8]}.json").write_text(json.dumps(
+            {"project": "demo", "harness": "pi", "pid": sleeper.pid, "started": started,
+             "cwd": str(self.tmp), "session_id": "s", "terminal": None}))
+        self.assertIn("scheduler running:", self.refused("scheduler", "demo"))
+        for role in ("copilot", "scheduler"):
+            self.assertIn("cannot overlap", self.refused(role, "demo", "--feature", "search"))
+        self.assertIn(f"pid={sleeper.pid}", self.mc("status", "demo"))
+
+    def test_simultaneous_overlapping_claims_leave_one_winner(self):
+        (self.tmp / "bin/pi").write_text("#!/bin/sh\necho up\nexec sleep 30\n")
+        folder = self.tmp / "state/agent-setup/schedulers"
+        folder.mkdir(parents=True)
+        scopes = ([], ["--feature", "search"], [], ["--feature", "editor"])
+        # Hold the project lock so every launch reaches the claim before any can finish it.
+        with open(folder / f"{hashlib.sha256(b'demo').hexdigest()[:8]}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            procs = [subprocess.Popen([sys.executable, str(MC), "scheduler", "demo", *scope],
+                                      env=self.env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) for scope in scopes]
+            for proc in procs:
+                self.addCleanup(proc.communicate)
+                self.addCleanup(proc.kill)
+            time.sleep(1)
+            self.assertEqual([proc.poll() for proc in procs], [None] * len(procs))
+            self.assertEqual(list(folder.glob("*.json")), [])
+        first_lines = [proc.stdout.readline() for proc in procs]
+        winners = [scope for scope, line in zip(scopes, first_lines) if line == "up\n"]
+        # One project-wide session alone, or the two different features together.
+        self.assertIn(sorted(winners), ([[]], [["--feature", "editor"], ["--feature", "search"]]))
+        self.assertEqual(len(list(folder.glob("*.json"))), len(winners))
+
+    def test_picker_chooses_a_feature_and_status(self):
+        repo = self.tmp / "repo"
+        repo.mkdir()
+        notes = self.tmp / "workspace/control-plane/Projects"
+        notes.mkdir(parents=True)
+        (notes / "demo.md").write_text(f"---\nroot: {repo}\n---\n")
+        proc = self.start("scheduler", "demo", "--feature", "search")
+        picker = [sys.executable, "-c", "import runpy, sys; sys.stdin.isatty = sys.stdout.isatty = "
+                  "lambda: True; runpy.run_path(sys.argv.pop(), run_name='__main__')", str(MC)]
+
+        def pick(answers):
+            return subprocess.run(picker, input=answers, env=self.env, capture_output=True,
+                                  text=True, check=True).stdout
+
+        # Scheduler status, demo, the listed feature; then all features.
+        for scope in ("2", "1"):
+            out = pick(f"3\n1\n{scope}\n")
+            self.assertIn("search  [scheduler running]", out)
+            self.assertIn(f"feature=search harness=pi pid={proc.pid}", out)
+        # Copilot, demo, a typed feature, Pi.
+        (self.tmp / "bin/pi").write_text("#!/bin/sh\necho \"$@\"\n")
+        self.assertIn("Copilot · demo / editor", pick("1\n1\n3\neditor\n1\n"))
 
     def test_one_live_scheduler_per_project(self):
         (self.tmp / "bin/pi").write_text("#!/bin/sh\necho up\nexec sleep 30\n")

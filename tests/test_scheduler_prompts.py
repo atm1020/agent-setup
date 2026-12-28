@@ -187,5 +187,17 @@ class SchedulerPromptTests(unittest.TestCase):
         self.assertIn("Separate worktree and branch", policy)
 
 
+class ScopeWordingTests(unittest.TestCase):
+    def test_nothing_says_one_pair_or_scheduler_per_project(self):
+        stale = re.compile(r"one pair per active project|features do not get extra schedulers|"
+                           r"one scheduler per project|project's (existing )?scheduler|"
+                           r"manage one project's", re.I)
+        found = [f"{path.relative_to(ROOT)}: {match[0]}"
+                 for pattern in ("prompts/scheduler/*.md",)
+                 for path in ROOT.glob(pattern)
+                 for match in stale.finditer(path.read_text())]
+        self.assertEqual(found, [])
+
+
 if __name__ == "__main__":
     unittest.main()
