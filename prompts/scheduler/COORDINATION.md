@@ -1,12 +1,18 @@
 # Project coordination
 
-One active project has one conversational Copilot and one scheduler. Features and tasks share that project's scheduler, not a coordinator each. Inactive projects need only saved records. Separate projects may run concurrently.
+One Copilot and one scheduler own each scope. By default that is the whole project. With `mc --feature ID` the scope is one project + feature, and different features may run concurrently. Never mix live project-wide and feature scopes. Verify ownership even for sessions started outside `mc`.
+
+## Feature isolation
+
+Resolve the project's normal ledger as below, then for a named feature use `<project-ledger-directory>/features/<id>/queue.md` and `notes/<task>/report.md` beside that feature queue. Record the project and feature in the queue, orders and worker briefs. Never change the project ledger pointer, take over another feature's endpoints, or automatically split or migrate prior work. Check existing queues, live workers and ticket claims first; stop for reconciliation if any work overlaps or ownership is uncertain.
+
+Keep feature branches and worktrees separate. Qualify worker terminal names by feature and task within the name limit. Never reuse another feature's checkout, ticket claim or shared resource reservation. Coordinate shared writes explicitly or leave them blocked; the launch lock does not serialize work. Counts and limits below apply across the project, not separately to each feature.
 
 ## Identity and ownership
 
 Use the canonical project root and explicit repository allowlist as identity. In a control-plane vault, select the project from `Projects/<project>.md`, never from the vault's working directory alone. Record a stable project ID, canonical paths, features and task IDs. A repository is not in scope merely because it is a sibling directory or linked in a note.
 
-Read the current charter and queues before creating state. Preserve an existing ledger and its live owner. For an approved fresh control-plane project, use `Execution/<project>/queue.md` and `Execution/<project>/notes/<task>/report.md`. Store that ledger path in its project note. Without control-plane, retain the existing project queue; if none exists, use `.herdr-scheduler/queue.md` for a single repo or `queue.md` in an approved multi-repo control folder. Never move or split `~/herd/queue.md` or another shared ledger without approval and reconciliation of its owner. A project already covered by that ledger cannot start a second scheduler.
+Read the current charter and queues before creating state. Preserve an existing ledger and its live owner. For an approved fresh control-plane project, use `Execution/<project>/queue.md` and `Execution/<project>/notes/<task>/report.md`. Store that ledger path in its project note. Without control-plane, retain the existing project queue; if none exists, use `.herdr-scheduler/queue.md` for a single repo or `queue.md` in an approved multi-repo control folder. Never move or split `~/herd/queue.md` or another shared ledger without approval and reconciliation of its owner. A project already covered by that shared ledger needs explicit reconciliation and approval before splitting into features.
 
 The scheduler alone writes its execution queue. The Copilot sends orders and reads status; it does not claim tickets or mutate queue state. On startup the Copilot records the launch result in its conversation and passes the project identity, authoritative ledger path and return address to the scheduler. The scheduler persists its harness, selected model/default, session/socket or Core identity, terminal/pane IDs and worker endpoints. Verify live identity against records before sending or resuming; an unreachable endpoint is uncertain, not dead. Prevent duplicate startup by inspecting both records and live agents, using a unique project-qualified Core name. These are ownership conventions, not an atomic locking service; ambiguous or simultaneous claims stop for resolution.
 
@@ -20,4 +26,4 @@ Projects sharing repositories must coordinate shared Git mutations (fetch, branc
 
 ## Visibility
 
-Use `Copilot · <project>` and `Scheduler · <project>`. Worker display names start with the worker role, followed by project/task. Core names are lowercase, unique and at most 32 characters. Route by verified IDs, not names. Prefer existing project Herdr spaces; create layout only when requested. A new task does not require a new space or a scheduler.
+Use `Copilot · <project>` and `Scheduler · <project>`, appending ` / <feature>` in feature mode. Worker display names start with the worker role, followed by project/task. Core names are lowercase, unique and at most 32 characters. Route by verified IDs, not names. Prefer existing project Herdr spaces; create layout only when requested. A new task does not require a new space or a scheduler.

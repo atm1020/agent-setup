@@ -40,6 +40,9 @@ REVIEW = Path(os.environ.get("MC_REVIEW_PLUGIN")
               or (INSTALLED if INSTALLED.is_dir()
                   else Path(__file__).resolve().parents[2] / "commit-review.nvim")) / "start.lua"
 
+# The user approved agy working in these folders without its trust question.
+WORKTREES = Path.home() / ".local/share/herdr-agent-worktrees"
+
 # Fewer replies and smaller tool output are the other two ways to re-read less.
 WORKER_RULES = """
 
@@ -101,6 +104,15 @@ def cap_flags(harness, cap, extra):
     return []
 
 
+def trust_flags(harness, extra):
+    """Trust the current folder in agy, for this session only, if it is an agent worktree."""
+    here = Path.cwd().resolve()
+    if (harness != "agy" or WORKTREES.resolve() not in here.parents
+            or any(a.split("=")[0] == "--settings" for a in extra)):
+        return []
+    return ["--settings", json.dumps({"trustedWorkspaces": [str(here)]})]
+
+
 def build(harness, role, title, prompt, message, extra, agent_root, session):
     # The caller's own --resume, --continue or similar wins over a fresh session ID.
     if session and not any(a.split("=")[0] in SESSION_FLAGS for a in extra):
@@ -140,43 +152,67 @@ def project_key(project):
     return hashlib.sha256(project.strip().lower().encode()).hexdigest()[:8]
 
 
-def record_path(project):
+def scheduler_dir():
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    return state / f"agent-setup/schedulers/{project_key(project)}.json"
+    return state / "agent-setup/schedulers"
 
 
-def live_scheduler(project):
-    """The record of this project's running scheduler, or None."""
-    try:
-        record = json.loads(record_path(project).read_text())
-    except FileNotFoundError:
-        return None
-    except ValueError:
-        sys.exit(f"mc: unreadable record {record_path(project)}; check for a live scheduler first")
-    return record if started(record["pid"]) == record["started"] else None
+def record_path(project, role="scheduler", feature=None):
+    # Keep the original scheduler filename and lock for project-wide sessions.
+    scope = f".feature-{feature}" if feature else ""
+    suffix = ".copilot" if role == "copilot" else ""
+    return scheduler_dir() / f"{project_key(project)}{scope}{suffix}.json"
+
+
+def records(project=None):
+    pattern = f"{project_key(project)}.*json" if project else "*.json"
+    for path in sorted(scheduler_dir().glob(pattern)):
+        try:
+            record = json.loads(path.read_text())
+            record.setdefault("role", "scheduler")
+            record.setdefault("feature", None)
+            if (not record["started"] or record["role"] not in ROLES or
+                    path != record_path(record["project"], record["role"], record["feature"])):
+                raise ValueError
+            yield record, started(record["pid"]) == record["started"]
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError, TypeError, AttributeError):
+            message = f"mc: unreadable record {path}; check for live sessions first"
+            if project:
+                sys.exit(message)
+            print(message, file=sys.stderr)
 
 
 def describe(record):
     where = f" terminal={record['terminal']}" if record.get("terminal") else ""
-    return (f"scheduler running: project={record['project']} harness={record['harness']} "
+    scope = f" feature={record['feature']}" if record['feature'] else ""
+    return (f"{record['role']} running: project={record['project']}{scope} harness={record['harness']} "
             f"pid={record['pid']}{where} cwd={record['cwd']}")
 
 
-def refuse_second(project):
-    record = live_scheduler(project)
-    if record:
-        sys.exit(f"mc: {describe(record)}\nSend it the order instead of starting a second one.")
+def refuse_second(project, role, feature):
+    for record, live in records(project):
+        if not live:
+            continue
+        if bool(feature) != bool(record['feature']):
+            sys.exit(f"mc: {describe(record)}\nProject-wide and feature sessions cannot overlap.")
+        if record['role'] == role and record['feature'] == feature:
+            sys.exit(f"mc: {describe(record)}\nUse that session instead of starting a second one.")
 
 
-def claim(project, harness, session):
-    """Record this process as the scheduler. exec keeps the PID, so the record ends with it."""
-    path = record_path(project)
+def claim(project, role, feature, harness, session):
+    """Serialize claims across all scopes. exec keeps the PID until the harness exits."""
+    path = record_path(project, role, feature)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix(".lock"), "w") as lock:
+    with open(record_path(project).with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        refuse_second(project)
-        record = {"project": project, "harness": harness, "pid": os.getpid(),
-                  "started": started(os.getpid()), "cwd": os.getcwd(), "session_id": session,
+        refuse_second(project, role, feature)
+        start = started(os.getpid())
+        if not start:
+            sys.exit("mc: cannot verify process start time")
+        record = {"project": project, "role": role, "feature": feature,
+                  "harness": harness, "pid": os.getpid(), "started": start, "cwd": os.getcwd(), "session_id": session,
                   "terminal": os.environ.get("HC_TERMINAL_ID")}
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as tmp:
             json.dump(record, tmp)
@@ -198,15 +234,17 @@ def session_file(record):
     return next(iter(root.glob(pattern)), None)
 
 
-def status(project):
-    record = live_scheduler(project)
-    if not record:
-        print("no scheduler started by mc is running for this project; "
+def status(project, feature):
+    found = False
+    for record, live in records(project):
+        if live and record['role'] == 'scheduler' and (not feature or record['feature'] == feature):
+            print(describe(record))
+            print(f"session={session_file(record) or 'unknown'}")
+            found = True
+    if not found:
+        print("no scheduler started by mc is running for this scope; "
               "one started another way would not show here")
-        return 1
-    print(describe(record))
-    print(f"session={session_file(record) or 'unknown'}")
-    return 0
+    return 0 if found else 1
 
 
 def in_background(name, command):
@@ -299,8 +337,19 @@ def start_worker(args, extra):
         sys.exit("mc: a worker needs its brief")
     session = str(uuid.uuid4())
     title = f"{match[1].capitalize()} · {match[2]}"
-    worker = build_worker(args.harness, title, args.request + WORKER_RULES,
-                          [*cap_flags(args.harness, args.cap, extra), *extra], session)
+    brief = args.request + WORKER_RULES
+    # Capture the caller now: HC_TERMINAL_ID inside the worker is the worker itself.
+    parent = os.environ.get("HC_TERMINAL_ID")
+    if parent:
+        if not re.fullmatch(r"t[a-z0-9]+", parent):
+            sys.exit("mc: invalid HC_TERMINAL_ID for worker reports")
+        brief += (f'\n\nWhen done or blocked, save your report first, then use hc send {parent} '
+                  f'"{args.project}: <outcome or blocker; report path>" once per event. '
+                  'Replace the placeholder. Do not wait for a reply or send progress updates. '
+                  'If delivery is uncertain, leave the result visible here; do not retry blindly.')
+    worker = build_worker(args.harness, title, brief,
+                          [*cap_flags(args.harness, args.cap, extra),
+                           *trust_flags(args.harness, extra), *extra], session)
     command = in_background(args.project, worker)
     if args.dry_run:
         print(shlex.join(command))
@@ -311,18 +360,131 @@ def start_worker(args, extra):
     os.execvp(command[0], command)
 
 
+def project_choices():
+    """Project notes take precedence over charter rows and scheduler history."""
+    projects = {}
+
+    def add(name, root):
+        path = Path(root.strip(' `\"\'')).expanduser()
+        if name and path.is_absolute():
+            projects.setdefault(name.lower(), (name, path))
+
+    home = Path.home()
+    for note in sorted((home / 'workspace/control-plane/Projects').glob('*.md')):
+        lines = note.read_text().splitlines()
+        if not lines or lines[0] != '---' or '---' not in lines[1:]:
+            continue
+        for line in lines[1:lines.index('---', 1)]:
+            if line.startswith('root:'):
+                add(note.stem, line[5:])
+                break
+
+    charter = home / 'herd/AGENTS.md'
+    if charter.is_file():
+        text = re.sub(r'<!--.*?-->', '', charter.read_text(), flags=re.S)
+        for line in text.splitlines():
+            if line.startswith('|') and line.count('|') >= 6:
+                _, name, root, *_ = line.split('|')
+                add(name.strip(), root)
+
+    running = {}
+    for record, live in records():
+        name = record['project']
+        add(name, record['cwd'])
+        if live:
+            scope = f"{record['feature']} / " if record['feature'] else ""
+            label = f"[{scope}{record['role']} running: {record['harness']}]"
+            running.setdefault(name.lower(), []).append(label)
+
+    choices = []
+    for name, path in sorted(projects.values(), key=lambda item: item[0].lower()):
+        label = f"{name}  {path}"
+        if name.lower() in running:
+            label += '  ' + '  '.join(running[name.lower()])
+        if not path.is_dir():
+            label += '  [folder unavailable]'
+        choices.append((label, (name, path)))
+    return choices
+
+
+def choose(title, choices):
+    print(f"\n{title}")
+    for i, (label, _) in enumerate(choices, 1):
+        print(f"  {i}. {label}")
+    while True:
+        answer = input('Number (q to quit): ').strip().lower()
+        if answer == 'q':
+            sys.exit(0)
+        if answer.isdecimal() and 1 <= int(answer) <= len(choices):
+            return choices[int(answer) - 1][1]
+        print('Choose a listed number.')
+
+
+def menu():
+    role = choose('Action', [('Copilot', 'copilot'), ('Scheduler', 'scheduler'),
+                             ('Scheduler status', 'status')])
+    choices = project_choices()
+    choices.append((f'Other project in {Path.cwd()}', None))
+    selected = choose('Project', choices)
+    if selected:
+        project, folder = selected
+    else:
+        folder = Path.cwd()
+        project = input(f'Project ID [{folder.name}]: ').strip() or folder.name
+        if not project or project.startswith('-'):
+            sys.exit('mc: enter a valid project ID')
+    features = {}
+    for record, live in records(project):
+        if record['feature']:
+            roles = features.setdefault(record['feature'], [])
+            if live:
+                roles.append(record['role'])
+    scopes = [('All features' if role == 'status' else 'Project-wide', None)]
+    for feature, roles in sorted(features.items()):
+        label = f"{feature}  [{', '.join(roles)} running]" if roles else feature
+        scopes.append((label, feature))
+    scopes.append(('Enter feature ID', ''))
+    feature = choose('Scope', scopes)
+    if feature == '':
+        feature = input('Feature ID (e.g. search): ').strip()
+    flags = ['--feature', feature] if feature is not None else []
+    if role == 'status':
+        return [role, project, *flags]
+    harnesses = [('Pi', 'pi'), ('Claude Code', 'claude'), ('GitHub Copilot CLI', 'copilot'),
+                 ('Antigravity', 'agy')]
+    available = [(label, cli) for label, cli in harnesses if shutil.which(cli)]
+    if not available:
+        sys.exit('mc: no supported harness on PATH')
+    harness = choose('Run with', available)
+    return [role, project, *flags, '--cwd', str(folder), '--harness', harness]
+
+
 def main():
     argv = sys.argv[1:]
+    if not argv and sys.stdin.isatty() and sys.stdout.isatty():
+        try:
+            argv = menu()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+    if not argv or argv == ['projects']:
+        choices = project_choices()
+        for label, _ in choices:
+            print(label)
+        if not choices:
+            print('No known projects. Run mc in a project folder to select it.')
+        return
     split = argv.index("--") if "--" in argv else len(argv)
     argv, extra = argv[:split], argv[split + 1:]
     parser = argparse.ArgumentParser(
         prog="mc", description=__doc__,
-        usage="mc {copilot,scheduler} PROJECT [REQUEST] [--harness pi|claude|copilot|agy] "
+        usage="mc                     interactive picker\n       mc projects            list known projects\n"
+              "       mc {copilot,scheduler} PROJECT [REQUEST] [--feature ID] [--harness pi|claude|copilot|agy] "
               "[--cwd DIR] [--cap TOKENS] [--bg] [--dry-run] [-- HARNESS FLAGS]\n"
               "       mc worker ROLE-TASK BRIEF --harness NAME [--cwd DIR] [--cap TOKENS] [--dry-run] "
               "[-- HARNESS FLAGS]\n       mc review TICKET --base COMMIT [--cwd WORKTREE] [--by-commit]\n"
               "                 [--side-by-side] [--bg] [--dry-run]"
-              "\n       mc status PROJECT",
+              "\n       mc status PROJECT [--feature ID]",
         epilog="Flags after -- go to the harness, for example: "
                "mc copilot my-project -- --model NAME")
     parser.add_argument("role", choices=(*ROLES, "worker", "review", "status"))
@@ -330,6 +492,7 @@ def main():
     parser.add_argument("request", nargs="?", help="first message: a request, order or brief")
     parser.add_argument("--harness", choices=("pi", "claude", "copilot", "agy"),
                         help="default: pi; a worker must name one")
+    parser.add_argument("--feature", help="independent Copilot and scheduler scope (lowercase slug)")
     parser.add_argument("--cwd", help="folder to start in (default: the current one)")
     parser.add_argument("--base", metavar="COMMIT",
                         help="review: show the commits after this one")
@@ -345,8 +508,11 @@ def main():
                              "off; Claude Code's minimum is about 67000; no effect in copilot and agy)")
     parser.add_argument("--dry-run", action="store_true", help="print the command, start nothing")
     args = parser.parse_args(argv)
+    if args.feature is not None:
+        if args.role not in (*ROLES, 'status') or len(args.feature) > 64 or not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', args.feature):
+            parser.error('--feature needs a lowercase slug and copilot, scheduler or status')
     if args.role == "status":
-        sys.exit(status(args.project))
+        sys.exit(status(args.project, args.feature))
     if args.role == "worker" and not args.harness:
         parser.error("name the worker's --harness; it is never assumed")
     if bool(args.base) != (args.role == "review"):
@@ -371,19 +537,30 @@ def main():
 
     filename, label, default = ROLES[args.role]
     prompt = role_prompt(filename)
+    scope = args.project
+    if args.feature:
+        scope += f" / {args.feature}"
+        prompt = prompt.replace('feature_id=""', f'feature_id="{args.feature}"')
+        prompt += (f"\n\nFeature scope: {args.feature}. Work only on this feature. "
+                   f"Use --feature {args.feature} on every mc scheduler and mc status call. "
+                   f"Use features/{args.feature}/queue.md beside the project ledger, never the shared queue. "
+                   "Keep the project ID unchanged. Follow COORDINATION.md for isolation.")
     message = f"Project: {args.project}. {args.request or default}"
     cache = Path(os.environ.get("AGENT_SETUP_CACHE") or Path.home() / ".cache/agent-setup")
     agent_root = cache / "mc"
+    if args.feature:
+        agent_root = agent_root / project_key(args.project) / args.feature
     session = None if args.harness == "agy" else str(uuid.uuid4())
-    command = build(args.harness, args.role, f"{label} · {args.project}",
+    command = build(args.harness, args.role, f"{label} · {scope}",
                     prompt, message, [*cap_flags(args.harness, args.cap, extra), *extra],
                     agent_root, session)
     harness = command[0]
     if args.bg:
         # The inner mc claims the project, then becomes the harness.
-        command = in_background(f"scheduler-{project_key(args.project)}", [
+        command = in_background(f"scheduler-{project_key(scope)}", [
             sys.executable, str(Path(__file__).resolve()), "scheduler", args.project,
             *([args.request] if args.request else []), "--harness", args.harness,
+            *(["--feature", args.feature] if args.feature else []),
             "--cap", str(args.cap), "--", *extra])
     if args.dry_run:
         print(shlex.join(f"<{filename}: {len(prompt)} characters>" if a == prompt else a
@@ -392,13 +569,12 @@ def main():
     if not shutil.which(harness):
         sys.exit(f"mc: {harness} is not on PATH")
     if args.bg:
-        refuse_second(args.project)
+        refuse_second(args.project, args.role, args.feature)
     else:
+        known = session if session in command else None
+        claim(args.project, args.role, args.feature, args.harness, known)
         if args.harness in ("copilot", "agy"):
             write_agent(agent_root, args.harness, args.role, prompt)
-        if args.role == "scheduler":
-            known = session if session in command else None
-            claim(args.project, args.harness, known)
     os.execvp(command[0], command)
 
 

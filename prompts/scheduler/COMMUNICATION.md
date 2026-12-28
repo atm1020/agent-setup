@@ -21,7 +21,7 @@ Worker briefs ask for one completion/blocker report with the same fields, not st
 
 The scheduler keeps a short `## Snapshot` at the top of its existing queue: updated time, current outcomes, active workers, blockers and next action (target 150 words). Update it on meaningful transitions, not on a timer. Copilot reads that section for status, labels stale evidence, and requests a fresh report only when necessary. Detailed reports are read for decisions or verification, not forwarded wholesale.
 
-Wait only in the scheduler. Prefer the installed runner's completion messages and bounded event waits (`hc wait`), not shell sleeps or repeated log reads. A timeout is not a reason to send another progress message. This does not install an automatic model wake-up or guarantee zero-cost supervision: inspect the runner's actual notification support and report when supervision is paused.
+Only the scheduler supervises workers. On Herdr Core, fill available slots, then yield to reports and parent notifications as described in `scheduler.md`. Use bounded waits only as a fallback, never shell sleeps or repeated log reads. A timeout is not a reason to send a progress message. Keep the interactive session open: no daemon resumes a closed scheduler.
 
 ## Keep your own history small
 

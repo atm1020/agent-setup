@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -79,6 +80,30 @@ class LauncherTests(unittest.TestCase):
         self.assertTrue(out.startswith("copilot "))
         self.assertFalse(self.cache.exists())
 
+    def test_project_list_and_picker(self):
+        repo = self.tmp / "project folder"
+        repo.mkdir()
+        notes = self.tmp / "workspace/control-plane/Projects"
+        notes.mkdir(parents=True)
+        (notes / "demo.md").write_text(f'---\nroot: "{repo}"\n---\n')
+        (self.tmp / "herd").mkdir()
+        (self.tmp / "herd/AGENTS.md").write_text(
+            f"| Demo | /old | main | tests | none |\n| second | {self.tmp} | main | tests | none |\n"
+            "<!--\n| example | /ignore | main | tests | none |\n-->\n")
+        self.assertEqual(self.mc("projects").splitlines(), [f"demo  {repo}", f"second  {self.tmp}"])
+        self.assertEqual(self.mc(), self.mc("projects"))
+        # Simulate an interactive terminal while using only the scratch harness.
+        stub = self.tmp / "bin/pi"
+        stub.write_text(f"#!{sys.executable}\nimport os, sys\nprint(os.getcwd(), sys.argv[-1])\n")
+        picker = [sys.executable, "-c", "import runpy, sys; sys.stdin.isatty = sys.stdout.isatty = "
+                  "lambda: True; runpy.run_path(sys.argv.pop(), run_name='__main__')", str(MC)]
+        result = subprocess.run(picker, input="9\n1\n1\n1\n1\n", env=self.env,
+                                capture_output=True, text=True, check=True)
+        self.assertIn("Choose a listed number", result.stdout)
+        self.assertIn(f"{repo} Project: demo.", result.stdout)
+        result = subprocess.run(picker, input="q\n", env=self.env, capture_output=True, text=True, check=True)
+        self.assertNotIn("Project:", result.stdout)
+
     def test_one_live_scheduler_per_project(self):
         (self.tmp / "bin/pi").write_text("#!/bin/sh\necho up\nexec sleep 30\n")
         first = subprocess.Popen([sys.executable, str(MC), "scheduler", "Demo", "Go"],
@@ -88,6 +113,7 @@ class LauncherTests(unittest.TestCase):
         self.addCleanup(first.kill)
         self.assertEqual(first.stdout.readline(), "up\n")
         self.assertIn(f"pid={first.pid}", self.mc("status", "demo"))
+        self.assertIn("[scheduler running: pi]", self.mc("projects"))
         for flags in ([], ["--bg"], ["--harness", "claude"]):
             again = subprocess.run([sys.executable, str(MC), "scheduler", "demo", "Go", *flags],
                                    env=self.env, capture_output=True, text=True)
@@ -96,7 +122,48 @@ class LauncherTests(unittest.TestCase):
         self.mc("scheduler", "other", "Go", "--harness", "claude")
         first.kill()
         first.wait()
+        self.assertNotIn("scheduler running", self.mc("projects"))
         self.mc("scheduler", "demo", "Go", "--harness", "claude")
+
+    def test_independent_feature_pairs(self):
+        (self.tmp / 'bin/pi').write_text('#!/bin/sh\necho up\nexec sleep 30\n')
+        for feature in ('search', 'editor'):
+            for role in ('copilot', 'scheduler'):
+                command = [sys.executable, str(MC), role, 'Demo', '--feature', feature]
+                proc = subprocess.Popen(command, env=self.env, stdout=subprocess.PIPE, text=True)
+                self.addCleanup(proc.stdout.close)
+                self.addCleanup(proc.wait)
+                self.addCleanup(proc.kill)
+                self.assertEqual(proc.stdout.readline(), 'up\n')
+                duplicate = subprocess.run(command + ['--harness', 'claude'], env=self.env,
+                                           text=True, capture_output=True)
+                self.assertEqual(duplicate.returncode, 1)
+                self.assertIn(f'{role} running:', duplicate.stderr)
+                self.assertIn(f'pid={proc.pid}', duplicate.stderr)
+        self.assertIn('[editor / copilot running: pi]', self.mc('projects'))
+        self.assertEqual(self.mc('status', 'demo').count('scheduler running:'), 2)
+        status = self.mc('status', 'demo', '--feature', 'search')
+        self.assertIn('feature=search', status)
+        self.assertNotIn('editor', status)
+        mixed = subprocess.run([sys.executable, str(MC), 'copilot', 'demo', '--harness', 'claude'],
+                               env=self.env, text=True, capture_output=True)
+        self.assertIn('cannot overlap', mixed.stderr)
+        proc.kill()
+        proc.wait()
+        self.mc('scheduler', 'demo', '--feature', 'editor', '--harness', 'claude')
+
+    def test_feature_passes_through_hidden_launch(self):
+        hc = self.tmp / 'bin/hc'
+        hc.write_text('#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n')
+        hc.chmod(0o755)
+        args = json.loads(self.mc('scheduler', 'demo', '--feature', 'search', '--bg'))
+        self.assertIn('Scheduler · demo / search', args)
+        self.assertIn('features/search/queue.md', args[args.index('--append-system-prompt') + 1])
+        args = json.loads(self.mc('copilot', 'demo', '--feature', 'search'))
+        self.assertIn('feature_id="search"', args[args.index('--append-system-prompt') + 1])
+        bad = subprocess.run([sys.executable, str(MC), 'copilot', 'demo', '--feature', '../other'],
+                             env=self.env, capture_output=True)
+        self.assertEqual(bad.returncode, 2)
 
     def test_background_launch_reaches_the_harness(self):
         # A stub hc that runs what follows "--", as Core would.
@@ -124,6 +191,43 @@ class LauncherTests(unittest.TestCase):
                 self.assertNotIn("--append-system-prompt", args)
                 self.assertNotIn("--agent", args)
         self.assertFalse((self.tmp / "state").exists())
+
+    def test_background_workers_report_to_launching_terminal(self):
+        def launch(name, harness):
+            args = shlex.split(self.mc("worker", name, "Check it", "--harness", harness, "--dry-run"))
+            self.assertEqual(args[:3], ["hc", "run", "--bg"])
+            self.assertNotIn("--no-notify", args)
+            return args[-1]
+
+        self.assertNotIn("hc send", launch("tester-local", "pi"))
+        self.env["HC_TERMINAL_ID"] = "t1b"
+        for harness in ("pi", "claude", "copilot", "agy"):
+            name = f"tester-{harness}"
+            brief = launch(name, harness)
+            self.assertIn(f'hc send t1b "{name}:', brief)
+            self.assertNotIn("--wait", brief)
+        self.env["HC_TERMINAL_ID"] = "t8"
+        self.assertIn("hc send t8 ", launch("tester-other", "pi"))
+
+    def test_agy_workers_trust_only_their_worktree(self):
+        root = self.tmp / ".local/share/herdr-agent-worktrees"
+        tree, outside = root / "demo/atm-1", self.tmp / "herdr-agent-worktrees-other"
+        for folder in (tree, outside):
+            folder.mkdir(parents=True)
+        (root / "demo/escape").symlink_to(outside)
+
+        def settings(cwd, harness="agy", *extra):
+            out = self.mc("worker", "coder-bug26", "Fix it", "--harness", harness, "--cwd", str(cwd),
+                          "--dry-run", "--", *extra)
+            args = shlex.split(out)
+            return [args[i + 1] for i, a in enumerate(args) if a == "--settings"]
+        self.assertEqual([json.loads(s) for s in settings(tree)],
+                         [{"trustedWorkspaces": [str(tree.resolve())]}])
+        for cwd in (root, outside, root / "demo/escape", tree / "../../../"):
+            with self.subTest(cwd=cwd):
+                self.assertEqual(settings(cwd), [])
+        self.assertEqual(settings(tree, "claude"), [])
+        self.assertEqual(settings(tree, "agy", "--settings", "{}"), ["{}"])
 
     def review(self, *args, commits=2, tools=("nvim", "herdr-app"), plugin=True):
         """Run mc review on a small repo against stub hc and herdr-app; return result, tabs, base."""

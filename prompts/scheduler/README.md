@@ -2,13 +2,34 @@
 
 Source of truth for the personal prompts previously authored in `~/.pi/agent/prompts`.
 
-- `copilot.md`: conversational Copilot, one per active project; `/copilot [request]`.
-- `scheduler.md`: the scheduler, one per project across all features.
+- `copilot.md`: conversational Copilot, one per active scope; `/copilot [request]`.
+- `scheduler.md`: the scheduler, one per scope (project-wide or a named feature).
 - `COORDINATION.md`: project identities, single-owner ledgers, tickets and capacity.
 - `WORKTREES.md`: change-owned isolation, sequential handoffs and recovery.
 - `COMMUNICATION.md`: short briefs, event-only reports and usage measurement.
 
-Start in a project folder:
+Run `mc` in a terminal to choose **Copilot**, **Scheduler** or **Scheduler status**, then a project, scope and, for launches, an installed CLI. Choose Copilot for the usual workflow; it starts the scheduler when needed. Enter `q` to quit a numbered menu.
+
+`mc projects` lists known projects and marks live Copilots and schedulers started by `mc`. Bare `mc` also lists instead of prompting when input or output is redirected. Project folders come from `~/workspace/control-plane/Projects/<id>.md` (`root:`), then `~/herd/AGENTS.md` repo rows, then saved scheduler records, in that order. The picker can also start a project in the current folder. Listing a project does not grant scheduling permission.
+
+### Independent feature sessions
+
+In separate terminals in the project folder, use the same project ID and different feature IDs:
+
+```sh
+mc copilot my-project --feature search
+mc copilot my-project --feature pipeline-editor
+```
+
+In the picker choose **Enter feature ID** for a new feature. Use lowercase letters, digits and hyphens (up to 64 characters). Previously launched features appear in the scope menu. `mc status my-project` shows all running schedulers; add `--feature search` for one.
+
+Each feature has its own conversation and scheduler. The prompts direct each scheduler to `features/<id>/queue.md` relative to the project ledger's directory, with separate reports and worktrees. They do not automatically move existing tasks. Agree on shared resources and worker slots before parallel dispatch (default two slots across the project). `mc` guards launches, not ticket claims or shared writes.
+
+`mc` refuses duplicate live roles within a scope and won't mix project-wide and feature sessions. Reconcile and stop existing project-wide work before switching modes. Sessions started outside `mc` or Copilots started before this guard are not tracked.
+
+### Direct launch
+
+To start Pi directly in a project folder:
 
 ```sh
 pi --name "Copilot · my-project" /copilot
@@ -30,7 +51,7 @@ mc copilot my-project --harness agy
 mc scheduler my-project                                 # stays idle until ordered
 ```
 
-Run `./install.sh --links` once to put `mc` on PATH (`~/.local/bin/mc`); it creates only links and prunes no skills. `mc copilot` starts the Copilot role; `--harness copilot` is GitHub's CLI. `--dry-run` prints the command. Copilot CLI and `agy` have no append flag, so `mc` generates a custom agent under `~/.cache/agent-setup/mc` that only its own sessions load. `mc` refuses to start a second scheduler for a project ID while one it started is still running; `mc status my-project` shows it and its session log. A scheduler started any other way is not seen. `mc scheduler ... --bg` starts one hidden in Herdr Core, which is how the Copilot launches them in any of these CLIs. Copilot CLI and Claude Code ask before working in a folder they do not trust yet, so approve each project folder once yourself.
+Run `./install.sh --links` once to put `mc` on PATH (`~/.local/bin/mc`); it creates only links and prunes no skills. `mc copilot` starts the Copilot role; `--harness copilot` is GitHub's CLI. `--dry-run` prints the command. Copilot CLI and `agy` have no append flag, so `mc` generates a custom agent under `~/.cache/agent-setup/mc` that only its own sessions load. `mc status my-project` shows running schedulers and their session logs. A scheduler started any other way is not seen. `mc scheduler ... --bg` starts one hidden in Herdr Core, which is how the Copilot launches them in any of these CLIs. Copilot CLI and Claude Code ask before working in a folder they do not trust yet, so approve each project folder once yourself.
 
 The scheduler starts workers with `mc worker`, in any of the four CLIs whatever CLI it runs in itself:
 
@@ -39,6 +60,8 @@ mc worker coder-bug26 "<brief>" --harness agy --cwd /path/to/worktree
 ```
 
 Workers run hidden in Herdr Core as children of the terminal that started them, with your normal permission settings, so a CLI that asks before acting will pause for you. Tell the Copilot which CLI workers should use, for example “scheduler in Claude, workers in agy”. The `agy` launch follows its documentation and has not been run live.
+
+On Herdr Core, the scheduler starts independent workers up to capacity (two by default) and runs slow checks in background terminals. `mc worker` puts the launching terminal's ID in each brief so the worker can send its result or blocker back. With Core parent notes enabled and delivery working, the scheduler can end its turn and take the next message instead of polling. Keep the sessions open. If notes are disabled or delivery is uncertain, the scheduler falls back to bounded `hc wait --children any` calls. There is no separate watcher.
 
 When a code ticket is done, the Copilot offers to open it for review. To have reviews open by themselves, say so once, for example “open a review when each ticket is done”. You can also open one yourself:
 
