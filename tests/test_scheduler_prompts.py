@@ -193,7 +193,7 @@ class ScopeWordingTests(unittest.TestCase):
                            r"one scheduler per project|project's (existing )?scheduler|"
                            r"manage one project's", re.I)
         found = [f"{path.relative_to(ROOT)}: {match[0]}"
-                 for pattern in ("prompts/scheduler/*.md",)
+                 for pattern in ("prompts/**/*.md", "skills/ticket-manager/*.md", "docs/setup.md")
                  for path in ROOT.glob(pattern)
                  for match in stale.finditer(path.read_text())]
         self.assertEqual(found, [])

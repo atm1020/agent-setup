@@ -67,9 +67,9 @@ Limit `Tickets.base` to Markdown notes under `Tickets/`. Exclude templates, proj
 
 Group Kanban by the editable note property, not a formula, so dragging a card changes the note. Order columns by workflow, not alphabetically. Show title, ID, priority, and assignment without clutter. Keep completed work out of active views. Embed the most useful views in `Dashboard.md` so I can quickly see blockers, reviews, current work, and what's next.
 
-### Copilot and scheduler: one pair per active project
+### Copilot and scheduler: one pair per scope
 
-Read `prompts/scheduler/COORDINATION.md` and `WORKTREES.md` from agent-setup. Each active project has one conversational Copilot and one scheduler owning its execution queue across all tasks and features. Multiple projects may run concurrently; features do not get extra schedulers. Copilots hand off asynchronously and remain available. The scheduler alone claims that project's tickets and writes its ledger. Tickets use project-qualified stable IDs, and each project has an explicit repository allowlist.
+Read `prompts/scheduler/COORDINATION.md` and `WORKTREES.md` from agent-setup. Each scope has one conversational Copilot, one scheduler and one execution queue. A scope is the whole project by default, or one named feature (`mc --feature ID`). Different projects, and different features of one project, may run concurrently; project-wide and feature sessions of one project never overlap. Copilots hand off asynchronously and remain available. The scheduler alone claims its scope's tickets and writes its ledger. Tickets use project-qualified stable IDs, and each project has an explicit repository allowlist.
 
 For approved new projects, store the ledger at `Execution/<project>/queue.md` and reports alongside it in `notes/<task>/`. Record this path and the canonical project identity in `Projects/<project>.md`. Keep existing queue locations until a separately approved migration has reconciled live ownership. A shared old ledger remains single-owner until deliberately partitioned; never launch project schedulers against its active tasks. Control-plane is a dashboard and record store, not another scheduler.
 
@@ -89,7 +89,7 @@ obsidian vault=control-plane read path=Tickets/JT-001.md
 obsidian vault=control-plane property:set path=Tickets/JT-001.md name=status value=review
 ```
 
-Use `create`, `append`, and property commands for targeted changes. Avoid arbitrary `eval` and whole-note overwrites. If the CLI can't safely allocate IDs or claim work concurrently, explain the limitation. Use one scheduler per project as the only agent allocating that project's IDs and claiming its tickets. Different projects need distinct prefixes. Don't treat separate read and write calls as atomic. Ask before adding a helper; if needed, use only existing repo dependencies. Stop on ambiguous ownership or conflicting edits rather than overwriting them.
+Use `create`, `append`, and property commands for targeted changes. Avoid arbitrary `eval` and whole-note overwrites. If the CLI can't safely allocate IDs or claim work concurrently, explain the limitation. Only the scheduler owning a ticket's scope claims it. Never allocate one project's IDs from two sessions at once; if concurrent feature scopes would both need to, stop and ask. Different projects need distinct prefixes. Don't treat separate read and write calls as atomic. Ask before adding a helper; if needed, use only existing repo dependencies. Stop on ambiguous ownership or conflicting edits rather than overwriting them.
 
 ### Scheduling and recovery
 

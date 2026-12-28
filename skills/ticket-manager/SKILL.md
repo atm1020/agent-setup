@@ -15,7 +15,7 @@ This file holds the rules every tracker follows. An adapter says how to carry th
 Resolve the project first, then read its adapter in full before touching a ticket.
 
 - **Creating tickets:** read the `to-tickets` skill in full and follow it, including its approval step. It will not appear in the skill catalog; use `~/.agents/skills/to-tickets/SKILL.md`, or `~/.claude/skills/to-tickets/SKILL.md` if that is missing. Then publish as the adapter describes.
-- **Running tickets:** `herdr-scheduler` or the project's scheduler dispatches and supervises work. This skill never launches workers.
+- **Running tickets:** `herdr-scheduler` or the scheduler for that scope (project or feature) dispatches and supervises work. This skill never launches workers.
 
 ## Resolve the project
 
@@ -65,7 +65,7 @@ While a project has a running scheduler, it makes the status changes for dispatc
 ## Requests
 
 - **"Show ready work", "what needs my review?"** List tickets with that status, filtered by project, and by feature if one is named. Report in priority order. This is read-only.
-- **"Start JT-001"** Read the ticket, its project settings and its feature. Check that it is `ready`, unclaimed, and that every dependency is `done` with its changes, unless its evidence says `no code`, present in the branch this ticket starts from: the feature branch, or the project's normal base without a feature. Report missing or circular dependencies instead of starting. Then hand the ticket ID, tracker, feature, starting branch and authorization to the project's existing scheduler, following the Copilot, scheduler or `herdr-scheduler` instructions already governing the session. Do not start a second one. If the project has no scheduler, start one through `/copilot`: follow its launch steps if this session is the Copilot, otherwise give the user the `/copilot` request to run. If one may exist but cannot be reached, stop and ask.
+- **"Start JT-001"** Read the ticket, its project settings and its feature. Check that it is `ready`, unclaimed, and that every dependency is `done` with its changes, unless its evidence says `no code`, present in the branch this ticket starts from: the feature branch, or the project's normal base without a feature. Report missing or circular dependencies instead of starting. Then hand the ticket ID, tracker, feature, starting branch and authorization to the existing scheduler for that scope, following the Copilot, scheduler or `herdr-scheduler` instructions already governing the session. Do not start a second one. If the project has no scheduler, start one through `/copilot`: follow its launch steps if this session is the Copilot, otherwise give the user the `/copilot` request to run. If one may exist but cannot be reached, stop and ask.
 - **"How is cli-trigger going?"** Report the feature's branch and status, with its tickets grouped by status. When every ticket is `done` or `cancelled`, say it is ready to merge and ask; set `merged` only after the merge is verified.
 - **"Resume yesterday's work"** List `in-progress` and `blocked` tickets, then the project's ledger. Report where they disagree; let the ledger's owner reconcile live workers before anything is restarted.
 
@@ -73,4 +73,4 @@ While a project has a running scheduler, it makes the status changes for dispatc
 
 Tickets own scope, priority, dependencies and acceptance criteria. Features own their branch and base. The ledger named in the project settings owns workers, worktrees and execution state. Link them by ticket ID and keep only short outcomes, the branch and checks on the ticket.
 
-Only the project's scheduler claims tickets: it records itself and the ticket's branch, and sets `in-progress`. Reads and writes are separate steps, not a lock, so if a ticket changed unexpectedly or its owner is unclear, stop and ask.
+Only the scheduler for a ticket's scope (the project, or its feature) claims it: it records itself and the ticket's branch, and sets `in-progress`. Reads and writes are separate steps, not a lock, so if a ticket changed unexpectedly or its owner is unclear, stop and ask.

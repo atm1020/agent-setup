@@ -69,7 +69,7 @@ The original `ticket-manager` skill holds the ticket rules, plus one adapter per
 - **Obsidian (default):** the `control-plane` vault, for projects on the machine that has it. Needs the Obsidian CLI (**Settings → General → Command line interface**).
 - **Linear:** for projects worked on from a machine without the vault, such as a remote one, or any project you choose. Needs [schpet/linear-cli](https://github.com/schpet/linear-cli#install), a community tool, and a login on each machine; see [Log in](../skills/ticket-manager/LINEAR.md#log-in). The project's settings and queue live in `~/workspace/control-plane` on that machine, as with Obsidian, but there it can be a plain folder.
 
-`/to-tickets` is locally modified to publish to the project's tracker by default; name another one to override it for one run. Scheduling stays with `herdr-scheduler` or the project's scheduler.
+`/to-tickets` is locally modified to publish to the project's tracker by default; name another one to override it for one run. Scheduling stays with `herdr-scheduler` or the scheduler for that scope (project or feature).
 
 ## Syncing upstream skills
 
