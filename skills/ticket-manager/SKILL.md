@@ -15,7 +15,7 @@ This file holds the rules every tracker follows. An adapter says how to carry th
 Resolve the project first, then read its adapter in full before touching a ticket.
 
 - **Creating tickets:** read the `to-tickets` skill in full and follow it, including its approval step. It will not appear in the skill catalog; use `~/.agents/skills/to-tickets/SKILL.md`, or `~/.claude/skills/to-tickets/SKILL.md` if that is missing. Then publish as the adapter describes.
-- **Running tickets:** `herdr-scheduler` or the scheduler for that scope (project or feature) dispatches and supervises work. This skill never launches workers.
+- **Running tickets:** `herdr-scheduler` or the scheduler for that scope (project or feature) dispatches and supervises work; the Copilot does so for a small direct job. This skill never launches workers.
 
 ## Resolve the project
 
@@ -52,10 +52,10 @@ Every ticket has a title, a description of the end-to-end behaviour from the use
 |---|---|---|
 | `backlog` | Not eligible yet | Dependencies are open, or the user has not settled it |
 | `ready` | Eligible, **not authorized** to run | Every dependency is `done` |
-| `in-progress` | A worker is confirmed active | The scheduler has claimed and verified it |
+| `in-progress` | A worker is confirmed active | The scheduler, or the Copilot for a direct job, has claimed and verified it |
 | `blocked` | Needs a decision or outside change | The blocker is written on the ticket |
 | `review` | Claimed complete, being checked | A worker reports completion, or a check needs the user |
-| `done` | Verified complete | The scheduler, or the user, has verified every acceptance criterion and the evidence is on the ticket |
+| `done` | Verified complete | The scheduler, the Copilot for a direct job, or the user has verified every acceptance criterion and the evidence is on the ticket |
 | `cancelled` | Dropped | The user says so, and any live worker is accounted for |
 
 The status always matches the real state of the work. `done` does not mean merged, and gives no permission to merge. The evidence names the commit that holds the result, or says `no code` for work such as research, so that dependents know what their base must contain. When a ticket becomes `done`, move its `backlog` dependents to `ready` if all their dependencies are now `done`. A cancelled dependency does not count as done; ask what to do with its dependents. Record every status change and its reason on the ticket. If the user asks for changes, a ticket in `review` or `done` returns to `in-progress` when a worker is active again.
@@ -65,7 +65,7 @@ While a project has a running scheduler, it makes the status changes for dispatc
 ## Requests
 
 - **"Show ready work", "what needs my review?"** List tickets with that status, filtered by project, and by feature if one is named. Report in priority order. This is read-only.
-- **"Start JT-001"** Read the ticket, its project settings and its feature. Check that it is `ready`, unclaimed, and that every dependency is `done` with its changes, unless its evidence says `no code`, present in the branch this ticket starts from: the feature branch, or the project's normal base without a feature. Report missing or circular dependencies instead of starting. Then hand the ticket ID, tracker, feature, starting branch and authorization to the existing scheduler for that scope, following the Copilot, scheduler or `herdr-scheduler` instructions already governing the session. Do not start a second one. If the project has no scheduler, start one through `/copilot`: follow its launch steps if this session is the Copilot, otherwise give the user the `/copilot` request to run. If one may exist but cannot be reached, stop and ask.
+- **"Start JT-001"** Read the ticket, its project settings and its feature. Check that it is `ready`, unclaimed, and that every dependency is `done` with its changes, unless its evidence says `no code`, present in the branch this ticket starts from: the feature branch, or the project's normal base without a feature. Report missing or circular dependencies instead of starting. Then hand the ticket ID, tracker, feature, starting branch and authorization to the existing scheduler for that scope, following the Copilot, scheduler or `herdr-scheduler` instructions already governing the session. Do not start a second one. If none exists, go through `/copilot`, which picks a direct worker or a new scheduler: follow its route if this session is the Copilot, otherwise give the user the `/copilot` request to run. If one may exist but cannot be reached, stop and ask.
 - **"How is cli-trigger going?"** Report the feature's branch and status, with its tickets grouped by status. When every ticket is `done` or `cancelled`, say it is ready to merge and ask; set `merged` only after the merge is verified.
 - **"Resume yesterday's work"** List `in-progress` and `blocked` tickets, then the project's ledger. Report where they disagree; let the ledger's owner reconcile live workers before anything is restarted.
 
@@ -73,4 +73,4 @@ While a project has a running scheduler, it makes the status changes for dispatc
 
 Tickets own scope, priority, dependencies and acceptance criteria. Features own their branch and base. The ledger named in the project settings owns workers, worktrees and execution state. Link them by ticket ID and keep only short outcomes, the branch and checks on the ticket.
 
-Only the scheduler for a ticket's scope (the project, or its feature) claims it: it records itself and the ticket's branch, and sets `in-progress`. Reads and writes are separate steps, not a lock, so if a ticket changed unexpectedly or its owner is unclear, stop and ask.
+Only the scheduler for a ticket's scope (the project, or its feature), or the Copilot for a direct job when that scope has no scheduler, claims it: it records itself and the ticket's branch, and sets `in-progress`. Reads and writes are separate steps, not a lock, so if a ticket changed unexpectedly or its owner is unclear, stop and ask.

@@ -24,7 +24,7 @@ New branch names need not be identical across repos; membership is recorded by c
 
 The coder implements, the reviewer reviews, the tester tests: hand the same change worktree between them. Confirm the prior writer is stopped before handing over. Record the reviewed/tested commit and dirty state; fresh commits invalidate earlier review/test evidence. Prefer committed checkpoints on the task branch before review, respecting repo commit rules. Ask if a dirty handoff makes the review target ambiguous; do not auto-commit the user's work.
 
-Two read-only reviewers may share a stable snapshot. Tests may write caches, generated files, lockfiles, databases or ports, so testing is not automatically read-only. Serialize those effects; if simultaneous implementation and testing are necessary, explicitly provision another isolated checkout at the recorded commit and isolate external resources. Even isolated writers can produce merge conflicts later; integration remains a separate authorized operation.
+Read-only workers may share a stable snapshot. Tests may write caches, generated files, lockfiles, databases or ports, so testing is not automatically read-only. Serialize those effects; if simultaneous implementation and testing are necessary, explicitly provision another isolated checkout at the recorded commit and isolate external resources. Even isolated writers can produce merge conflicts later; integration remains a separate authorized operation.
 
 ## Keep and recover
 

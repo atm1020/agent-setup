@@ -6,9 +6,10 @@ Source of truth for the personal prompts previously authored in `~/.pi/agent/pro
 - `scheduler.md`: the scheduler, one per scope (project-wide or a named feature).
 - `COORDINATION.md`: project identities, single-owner ledgers, tickets and capacity.
 - `WORKTREES.md`: change-owned isolation, sequential handoffs and recovery.
+- `RUNNERS.md`: the same workflow in the Herdr app or the Herdr CLI, and how to switch.
 - `COMMUNICATION.md`: short briefs, event-only reports and usage measurement.
 
-Run `mc` in a terminal to choose **Copilot**, **Scheduler** or **Scheduler status**, then a project, scope and, for launches, an installed CLI. Choose Copilot for the usual workflow; it starts the scheduler when needed. Enter `q` to quit a numbered menu.
+Run `mc` in a terminal to choose **Copilot**, **Scheduler** or **Scheduler status**, then a project, scope and, for launches, an installed CLI. Choose Copilot for the usual workflow. It runs one or two small tickets directly with one worker, and starts the scheduler for three or more, parallel work, or work while you are away. Say “direct” or “use the scheduler” to choose yourself. Enter `q` to quit a numbered menu.
 
 `mc projects` lists known projects and marks live Copilots and schedulers started by `mc`. Bare `mc` also lists instead of prompting when input or output is redirected. Project folders come from `~/workspace/control-plane/Projects/<id>.md` (`root:`), then `~/herd/AGENTS.md` repo rows, then saved scheduler records, in that order. The picker can also start a project in the current folder. Listing a project does not grant scheduling permission.
 
@@ -63,7 +64,9 @@ Workers run hidden in Herdr Core as children of the terminal that started them, 
 
 On Herdr Core, the scheduler starts independent workers up to capacity (two by default) and runs slow checks in background terminals. `mc worker` puts the launching terminal's ID in each brief so the worker can send its result or blocker back. With Core parent notes enabled and delivery working, the scheduler can end its turn and take the next message instead of polling. Keep the sessions open. If notes are disabled or delivery is uncertain, the scheduler falls back to bounded `hc wait --children any` calls. There is no separate watcher.
 
-When a code ticket is done, the Copilot offers to open it for review. To have reviews open by themselves, say so once, for example “open a review when each ticket is done”. You can also open one yourself:
+The Copilot asks once per project whether one reviewer should check each finished ticket automatically (auto review); say “auto review on” or “off” to change it.
+
+When a code ticket's commits are finished and verified, the Copilot opens them for your own review in a background tab. Say “stop opening reviews” to be asked instead. You can also open one yourself:
 
 ```sh
 mc review JT-016 --cwd /path/to/worktree --base <commit>
@@ -89,7 +92,7 @@ Edit files here, not generated tool folders. Use `/reload` then invoke `/copilot
 
 ## Scheduler context
 
-Before each new order the Copilot checks the scheduler's context size. A clean new task gets a fresh scheduler at any size above 40,000 tokens. For work that continues the current task, it keeps the same scheduler, and compacts it first when it is over 80,000. A fresh start needs an up-to-date queue and no running workers. A busy scheduler is left alone. This covers Pi, Claude Code and Copilot CLI schedulers in Herdr Core, not `agy`. The size includes the CLI's own instructions and tools, so a CLI that starts large has less room below the limit; tell the Copilot a different limit if it compacts too often.
+Before each new order the Copilot checks the scheduler's context size. After three finished tickets it starts a fresh scheduler, even for related work. A clean new task gets a fresh scheduler at any size above 40,000 tokens. For work that continues the current task, it keeps the same scheduler, and compacts it first when it is over 80,000. A fresh start needs an up-to-date queue and no running workers. A busy scheduler is left alone. This covers Pi, Claude Code and Copilot CLI schedulers in Herdr Core, not `agy`. The size includes the CLI's own instructions and tools, so a CLI that starts large has less room below the limit; tell the Copilot a different limit if it compacts too often.
 
 ```sh
 python3 ~/workspace/agent-setup/scripts/session-usage.py --context /absolute/scheduler.jsonl
